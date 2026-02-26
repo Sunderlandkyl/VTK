@@ -108,6 +108,21 @@
 #define FOR_EACH_SCENE_UNDERSTANDING_SERIALIZATION_FUNCTION(_)
 #endif
 
+#ifdef XR_FB_passthrough
+#define FOR_EACH_FB_PASSTHROUGH_FUNCTION(_)                                                        \
+  _(xrCreatePassthroughFB)                                                                         \
+  _(xrDestroyPassthroughFB)                                                                        \
+  _(xrPassthroughStartFB)                                                                          \
+  _(xrPassthroughPauseFB)                                                                          \
+  _(xrCreatePassthroughLayerFB)                                                                    \
+  _(xrDestroyPassthroughLayerFB)                                                                   \
+  _(xrPassthroughLayerResumeFB)                                                                    \
+  _(xrPassthroughLayerPauseFB)                                                                     \
+  _(xrPassthroughLayerSetStyleFB)
+#else
+#define FOR_EACH_FB_PASSTHROUGH_FUNCTION(_)
+#endif
+
 #define FOR_EACH_EXTENSION_FUNCTION(_)                                                             \
   FOR_EACH_VISIBILITY_MASK_FUNCTION(_)                                                             \
   FOR_EACH_HAND_TRACKING_FUNCTION(_)                                                               \
@@ -118,7 +133,8 @@
   FOR_EACH_PERCEPTION_ANCHOR_INTEROP_FUNCTION(_)                                                   \
   FOR_EACH_SCENE_UNDERSTANDING_FUNCTION(_)                                                         \
   FOR_EACH_SCENE_UNDERSTANDING_SERIALIZATION_FUNCTION(_)                                           \
-  FOR_EACH_SCENE_MARKER_FUNCTION(_)
+  FOR_EACH_SCENE_MARKER_FUNCTION(_)                                                                \
+  FOR_EACH_FB_PASSTHROUGH_FUNCTION(_)
 
 #define GET_INSTANCE_PROC_ADDRESS(name)                                                            \
   (void)xrGetInstanceProcAddr(                                                                     \

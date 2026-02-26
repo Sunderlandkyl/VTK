@@ -194,6 +194,43 @@ public:
   vtkGetMacro(EnableSceneUnderstanding, bool);
   ///@}
 
+  ///@{
+  /**
+   * Enable or disable camera passthrough (mixed reality / AR mode).
+   *
+   * When enabled, the OpenXR manager is requested to use
+   * `XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND` so that real-world content seen
+   * through the headset's cameras shows through wherever the rendered image
+   * has a transparent (alpha = 0) background.
+   *
+   * This must be set before initializing the render window.
+   * If the runtime does not support `XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND`
+   * the request is silently ignored and VR (opaque) rendering is used.
+   *
+   * The renderer background is automatically set to fully transparent when
+   * passthrough is enabled so passthrough is visible.
+   *
+   * Default value: `false`
+   */
+  vtkSetMacro(UsePassthrough, bool);
+  vtkGetMacro(UsePassthrough, bool);
+  vtkBooleanMacro(UsePassthrough, bool);
+  ///@}
+
+  /**
+   * Returns true if passthrough (XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND) is
+   * actually active after initialization.
+   *
+   * If UsePassthrough was requested but the runtime does not support
+   * XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND, `Initialize()` falls back to the
+   * runtime-preferred mode (typically XR_ENVIRONMENT_BLEND_MODE_OPAQUE) and
+   * this method returns false.
+   *
+   * Only meaningful after Initialize() has been called and returned
+   * VRInitialized == true.
+   */
+  bool IsPassthroughActive() const;
+
   /**
    * Returns scene observer associated with this window.
    *
@@ -233,6 +270,7 @@ private:
 
   bool UseDepthExtension = false;
   bool EnableSceneUnderstanding = false;
+  bool UsePassthrough = false;
 };
 
 VTK_ABI_NAMESPACE_END

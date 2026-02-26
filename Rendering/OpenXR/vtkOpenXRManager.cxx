@@ -190,11 +190,98 @@ bool vtkOpenXRManager::Initialize(vtkOpenXRRenderWindow* xrWindow)
 //------------------------------------------------------------------------------
 void vtkOpenXRManager::Finalize()
 {
+  // Stop FB passthrough before destroying the session/instance.
+  this->StopFBPassthrough();
   this->DestroyActionSets();
   xrRequestExitSession(this->Session);
   xrEndSession(this->Session);
   xrDestroySession(this->Session);
   xrDestroyInstance(this->Instance);
+}
+
+//------------------------------------------------------------------------------
+bool vtkOpenXRManager::StartFBPassthrough()
+{
+#ifdef XR_FB_passthrough
+  if (!this->OptionalExtensions.FBPassthroughSupported)
+  {
+    vtkWarningWithObjectMacro(nullptr, "XR_FB_passthrough is not supported by this runtime.");
+    return false;
+  }
+
+  xr::ExtensionDispatchTable ext;
+  ext.PopulateDispatchTable(this->Instance);
+
+  if (!ext.xrCreatePassthroughFB)
+  {
+    vtkWarningWithObjectMacro(nullptr,
+      "xrCreatePassthroughFB function pointer could not be loaded.");
+    return false;
+  }
+
+  // Create the passthrough object (requires session in IDLE or later state).
+  XrPassthroughCreateInfoFB passthroughInfo{ XR_TYPE_PASSTHROUGH_CREATE_INFO_FB };
+  passthroughInfo.flags = 0;
+  if (!this->XrCheckOutput(vtkOpenXRManager::ErrorOutput,
+        ext.xrCreatePassthroughFB(this->Session, &passthroughInfo, &this->FBPassthrough),
+        "Failed to create XR_FB_passthrough object"))
+  {
+    return false;
+  }
+
+  // Create a full-reconstruction passthrough layer (covers the full view).
+  XrPassthroughLayerCreateInfoFB layerInfo{ XR_TYPE_PASSTHROUGH_LAYER_CREATE_INFO_FB };
+  layerInfo.passthrough = this->FBPassthrough;
+  layerInfo.purpose = XR_PASSTHROUGH_LAYER_PURPOSE_RECONSTRUCTION_FB;
+  layerInfo.flags = XR_PASSTHROUGH_IS_RUNNING_AT_CREATION_BIT_FB;
+  if (!this->XrCheckOutput(vtkOpenXRManager::ErrorOutput,
+        ext.xrCreatePassthroughLayerFB(this->Session, &layerInfo, &this->FBPassthroughLayer),
+        "Failed to create XR_FB_passthrough layer"))
+  {
+    ext.xrDestroyPassthroughFB(this->FBPassthrough);
+    this->FBPassthrough = XR_NULL_HANDLE;
+    return false;
+  }
+
+  // Note: xrPassthroughStartFB is called from BeginSession() once the session
+  // is running (XR_SESSION_STATE_READY or later).
+  return true;
+#else
+  vtkWarningWithObjectMacro(nullptr,
+    "XR_FB_passthrough is not available in this OpenXR SDK build.");
+  return false;
+#endif
+}
+
+//------------------------------------------------------------------------------
+void vtkOpenXRManager::StopFBPassthrough()
+{
+#ifdef XR_FB_passthrough
+  if (!this->FBPassthroughActive)
+  {
+    return;
+  }
+
+  xr::ExtensionDispatchTable ext;
+  ext.PopulateDispatchTable(this->Instance);
+
+  if (ext.xrPassthroughPauseFB && this->FBPassthrough != XR_NULL_HANDLE)
+  {
+    ext.xrPassthroughPauseFB(this->FBPassthrough);
+  }
+  if (ext.xrDestroyPassthroughLayerFB && this->FBPassthroughLayer != XR_NULL_HANDLE)
+  {
+    ext.xrDestroyPassthroughLayerFB(this->FBPassthroughLayer);
+    this->FBPassthroughLayer = XR_NULL_HANDLE;
+  }
+  if (ext.xrDestroyPassthroughFB && this->FBPassthrough != XR_NULL_HANDLE)
+  {
+    ext.xrDestroyPassthroughFB(this->FBPassthrough);
+    this->FBPassthrough = XR_NULL_HANDLE;
+  }
+
+  this->FBPassthroughActive = false;
+#endif
 }
 
 //------------------------------------------------------------------------------
@@ -259,6 +346,27 @@ bool vtkOpenXRManager::BeginSession()
   vtkDebugWithObjectMacro(nullptr, "Session started.");
 
   this->SessionRunning = true;
+
+#ifdef XR_FB_passthrough
+  // Activate FB passthrough now that the session is running.
+  // The XrPassthroughFB and XrPassthroughLayerFB handles were created by
+  // StartFBPassthrough() while the session was still in IDLE state.
+  if (this->FBPassthrough != XR_NULL_HANDLE && !this->FBPassthroughActive)
+  {
+    xr::ExtensionDispatchTable ext;
+    ext.PopulateDispatchTable(this->Instance);
+    if (ext.xrPassthroughStartFB)
+    {
+      if (this->XrCheckOutput(vtkOpenXRManager::WarningOutput,
+            ext.xrPassthroughStartFB(this->FBPassthrough),
+            "Failed to start XR_FB_passthrough"))
+      {
+        this->FBPassthroughActive = true;
+        vtkDebugWithObjectMacro(nullptr, "FB passthrough started.");
+      }
+    }
+  }
+#endif
 
   return true;
 }
@@ -471,7 +579,26 @@ bool vtkOpenXRManager::EndFrame()
 {
   // The projection layer consists of projection layer views.
   XrCompositionLayerProjection layer{ XR_TYPE_COMPOSITION_LAYER_PROJECTION };
+#ifdef XR_FB_passthrough
+  // Declared here so it stays in scope until xrEndFrame is called below.
+  XrCompositionLayerPassthroughFB passthroughCompositionLayer{
+    XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB };
+#endif
   std::vector<XrCompositionLayerBaseHeader*> layers;
+
+#ifdef XR_FB_passthrough
+  // Prepend the FB passthrough layer as the base/background composition layer.
+  // It must appear *before* the projection layer so the camera feed is composited
+  // beneath the 3D content.
+  if (this->FBPassthroughActive && this->FBPassthroughLayer != XR_NULL_HANDLE)
+  {
+    passthroughCompositionLayer.flags = 0;
+    passthroughCompositionLayer.space = XR_NULL_HANDLE;
+    passthroughCompositionLayer.layerHandle = this->FBPassthroughLayer;
+    layers.push_back(
+      reinterpret_cast<XrCompositionLayerBaseHeader*>(&passthroughCompositionLayer));
+  }
+#endif
 
   // If the frame has been rendered, then we must submit the ProjectionLayerViews:
   if (this->ShouldRenderCurrentFrame)
@@ -480,7 +607,10 @@ bool vtkOpenXRManager::EndFrame()
     // composition. The primary display on HoloLens has an additive environment blend mode. It will
     // ignore the alpha channel. However, mixed reality capture uses the alpha channel if this bit
     // is set to blend content with the environment.
-    layer.layerFlags = this->OptionalExtensions.RemotingSupported
+    // For FB passthrough we also need the alpha bit so that transparent pixels in the rendered
+    // frame reveal the passthrough camera feed from the underlying passthrough layer.
+    layer.layerFlags =
+      (this->OptionalExtensions.RemotingSupported || this->FBPassthroughActive)
       ? XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT
       : 0;
     layer.space = this->ReferenceSpace;
@@ -763,6 +893,42 @@ std::vector<const char*> vtkOpenXRManager::SelectExtensions(vtkOpenXRRenderWindo
       EnableExtensionIfSupported(XR_MSFT_SCENE_MARKER_EXTENSION_NAME);
   }
 
+  if (window->GetUsePassthrough())
+  {
+    this->OptionalExtensions.FBPassthroughSupported =
+      EnableExtensionIfSupported(XR_FB_PASSTHROUGH_EXTENSION_NAME);
+
+    // If XR_FB_passthrough is available, use OPAQUE blend mode — the camera feed
+    // is composited via a dedicated composition layer in EndFrame().  Only keep the
+    // ALPHA_BLEND preference as a fallback for runtimes that support it but not
+    // XR_FB_passthrough.
+    if (this->OptionalExtensions.FBPassthroughSupported)
+    {
+      this->PreferredEnvironmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_MAX_ENUM;
+    }
+    else
+    {
+      // Log all extensions the runtime offers to aid diagnosis when passthrough
+      // is unavailable (e.g. Meta Quest Link requires the headset to have
+      // developer mode enabled and the Meta XR PC app to grant access).
+      std::string available;
+      for (uint32_t i = 0; i < extensionCount; i++)
+      {
+        if (i > 0)
+        {
+          available += ", ";
+        }
+        available += extensionProperties[i].extensionName;
+      }
+      vtkWarningWithObjectMacro(nullptr,
+        << "XR_FB_passthrough (\"" << XR_FB_PASSTHROUGH_EXTENSION_NAME
+        << "\") is not in the runtime's extension list. "
+        << "For Meta Quest Link, ensure developer mode is enabled on the headset "
+        << "and passthrough access is granted in the Meta XR PC app settings. "
+        << "Runtime offers " << extensionCount << " extension(s): " << available);
+    }
+  }
+
   this->PrintOptionalExtensions();
 
   return enabledExtensions;
@@ -961,8 +1127,26 @@ bool vtkOpenXRManager::CreateSystemProperties()
         &count, environmentBlendModes.data()),
       "Failed to enumerate environment blend modes");
 
-    // Pick the system's preferred one
+    // If a preferred blend mode was requested and the runtime supports it, use it.
+    // Otherwise fall back to the runtime's first (most preferred) mode.
     this->EnvironmentBlendMode = environmentBlendModes[0];
+    if (this->PreferredEnvironmentBlendMode != XR_ENVIRONMENT_BLEND_MODE_MAX_ENUM)
+    {
+      for (const XrEnvironmentBlendMode& mode : environmentBlendModes)
+      {
+        if (mode == this->PreferredEnvironmentBlendMode)
+        {
+          this->EnvironmentBlendMode = mode;
+          break;
+        }
+      }
+      if (this->EnvironmentBlendMode != this->PreferredEnvironmentBlendMode)
+      {
+        vtkWarningWithObjectMacro(nullptr,
+          "Requested environment blend mode is not supported by the runtime. "
+          "Falling back to the runtime's preferred blend mode.");
+      }
+    }
   }
 
   this->PrintSupportedViewConfigs();

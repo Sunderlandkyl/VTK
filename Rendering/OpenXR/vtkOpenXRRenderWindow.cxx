@@ -235,11 +235,30 @@ void vtkOpenXRRenderWindow::Initialize()
   this->OpenGLInit();
 
   vtkOpenXRManager& xrManager = vtkOpenXRManager::GetInstance();
+  // Always reset the preferred blend mode first so that a previous session's
+  // setting does not carry over into a fresh session.
+  xrManager.SetPreferredEnvironmentBlendMode(XR_ENVIRONMENT_BLEND_MODE_MAX_ENUM);
+  if (this->UsePassthrough)
+  {
+    xrManager.SetPreferredEnvironmentBlendMode(XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND);
+  }
   if (!xrManager.Initialize(this))
   {
     // Set to false because the above init of the HelperWindow sets it to true
     vtkErrorMacro(<< "Failed to initialize OpenXRManager");
     return;
+  }
+
+  // Initialize XR_FB_passthrough objects if passthrough was requested and the
+  // extension is available.  xrPassthroughStartFB will be called from
+  // BeginSession() once the session transitions to the READY state.
+  if (this->UsePassthrough && xrManager.IsFBPassthroughSupported())
+  {
+    if (!xrManager.StartFBPassthrough())
+    {
+      vtkWarningMacro("Failed to initialize XR_FB_passthrough objects. "
+                      "Passthrough will not be available.");
+    }
   }
 
   if (this->EnableSceneUnderstanding && xrManager.IsSceneUnderstandingSupported())
@@ -266,6 +285,16 @@ void vtkOpenXRRenderWindow::Initialize()
   this->Internal->LoadRenderModelMapping();
 
   this->VRInitialized = true;
+}
+
+//------------------------------------------------------------------------------
+bool vtkOpenXRRenderWindow::IsPassthroughActive() const
+{
+  auto& xrManager = vtkOpenXRManager::GetInstance();
+  // Passthrough is active either via the standard ALPHA_BLEND environment blend
+  // mode, or via the Meta-specific XR_FB_passthrough composition layer.
+  return xrManager.GetEnvironmentBlendMode() == XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND
+    || xrManager.IsFBPassthroughActive();
 }
 
 //------------------------------------------------------------------------------
