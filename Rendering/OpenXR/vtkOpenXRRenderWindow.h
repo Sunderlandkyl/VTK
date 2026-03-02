@@ -34,10 +34,17 @@
 #include "vtkVRRenderWindow.h"
 
 #include "vtkEventData.h" // for method sig
+#include "vtkOpenXR.h"   // for XR_META_environment_depth and OpenXR types
 
 #include <array>  // array
 #include <memory> // unique_ptr
 #include <string> // string
+
+// Forward declaration for environment depth occlusion pre-pass (used when
+// XR_META_environment_depth is available).
+#ifdef XR_META_environment_depth
+class vtkOpenXREnvironmentDepthOcclusionPrePass;
+#endif
 
 VTK_ABI_NAMESPACE_BEGIN
 
@@ -217,6 +224,44 @@ public:
   vtkBooleanMacro(UsePassthrough, bool);
   ///@}
 
+  ///@{
+  /**
+   * Set the opacity of virtual geometry that is occluded by real-world surfaces
+   * when environment-depth occlusion (`XR_META_environment_depth`) is active.
+   *
+   * - 0.0 (default): fully occluded — virtual objects behind real surfaces are
+   *   invisible (hard occlusion using a depth pre-pass).
+   * - 0.0 < value < 1.0: partial occlusion — occluded pixels have their alpha
+   *   multiplied by this value (post-pass, scene renders normally).
+   * - 1.0: no occlusion — depth composition is skipped entirely.
+   *
+   * This must be set before or during rendering; changes take effect on the
+   * next rendered frame.
+   *
+   * Has no effect if `XR_META_environment_depth` is unavailable or inactive.
+   */
+  vtkSetClampMacro(OccludedOpacity, float, 0.0f, 1.0f);
+  vtkGetMacro(OccludedOpacity, float);
+  ///@}
+
+  ///@{
+  /**
+   * Enable or disable the false-colour environment-depth debug visualisation overlay.
+   *
+   * When enabled, a semi-transparent red-to-blue colour map of the real-world
+   * depth texture is composited on top of each eye's rendered frame.
+   * Red = near (0 m), blue = far (~5 m).  Intended for verifying that the
+   * depth texture is being received and reprojected correctly.
+   *
+   * Has no effect if `XR_META_environment_depth` is unavailable or inactive.
+   *
+   * Default value: `false`
+   */
+  vtkSetMacro(ShowEnvDepthDebugVisualization, bool);
+  vtkGetMacro(ShowEnvDepthDebugVisualization, bool);
+  vtkBooleanMacro(ShowEnvDepthDebugVisualization, bool);
+  ///@}
+
   /**
    * Returns true if passthrough (XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND) is
    * actually active after initialization.
@@ -271,6 +316,15 @@ private:
   bool UseDepthExtension = false;
   bool EnableSceneUnderstanding = false;
   bool UsePassthrough = false;
+  float OccludedOpacity = 1.0f;
+  bool ShowEnvDepthDebugVisualization = false;
+
+#ifdef XR_META_environment_depth
+  // Depth occlusion pre-pass: writes real-world depths to the depth buffer
+  // before each eye's scene render so virtual geometry behind real surfaces
+  // is naturally occluded. Created on first use, destroyed on ~vtkOpenXRRenderWindow.
+  std::unique_ptr<vtkOpenXREnvironmentDepthOcclusionPrePass> EnvDepthPrePass;
+#endif
 };
 
 VTK_ABI_NAMESPACE_END

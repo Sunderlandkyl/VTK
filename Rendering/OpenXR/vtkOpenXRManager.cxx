@@ -13,6 +13,11 @@
 #include "vtkRendererCollection.h"
 #include "vtkWindows.h" // Does nothing if we are not on windows
 
+// XR_USE_GRAPHICS_API_OPENGL must be defined before vtkOpenXRPlatform.h to
+// obtain XrSwapchainImageOpenGLKHR (needed for environment depth swapchain).
+#define XR_USE_GRAPHICS_API_OPENGL
+#include "vtkOpenXRPlatform.h"
+
 #include <cstring>
 
 #define VTK_CHECK_NULL_XRHANDLE(handle, msg)                                                       \
@@ -190,7 +195,8 @@ bool vtkOpenXRManager::Initialize(vtkOpenXRRenderWindow* xrWindow)
 //------------------------------------------------------------------------------
 void vtkOpenXRManager::Finalize()
 {
-  // Stop FB passthrough before destroying the session/instance.
+  // Stop environment depth and FB passthrough before destroying the session/instance.
+  this->StopEnvironmentDepth();
   this->StopFBPassthrough();
   this->DestroyActionSets();
   xrRequestExitSession(this->Session);
@@ -285,6 +291,168 @@ void vtkOpenXRManager::StopFBPassthrough()
 }
 
 //------------------------------------------------------------------------------
+bool vtkOpenXRManager::StartEnvironmentDepth()
+{
+#ifdef XR_META_environment_depth
+  if (!this->OptionalExtensions.EnvironmentDepthSupported)
+  {
+    vtkWarningWithObjectMacro(nullptr,
+      "XR_META_environment_depth is not supported by this runtime.");
+    return false;
+  }
+
+  xr::ExtensionDispatchTable ext;
+  ext.PopulateDispatchTable(this->Instance);
+
+  if (!ext.xrCreateEnvironmentDepthProviderMETA)
+  {
+    vtkWarningWithObjectMacro(nullptr,
+      "xrCreateEnvironmentDepthProviderMETA function pointer could not be loaded.");
+    return false;
+  }
+
+  // Create the depth provider.
+  XrEnvironmentDepthProviderCreateInfoMETA providerInfo{
+    XR_TYPE_ENVIRONMENT_DEPTH_PROVIDER_CREATE_INFO_META };
+  providerInfo.createFlags = 0;
+  if (!this->XrCheckOutput(vtkOpenXRManager::WarningOutput,
+        ext.xrCreateEnvironmentDepthProviderMETA(
+          this->Session, &providerInfo, &this->EnvDepthProvider),
+        "Failed to create XR_META_environment_depth provider"))
+  {
+    return false;
+  }
+
+  // Create the depth swapchain.
+  XrEnvironmentDepthSwapchainCreateInfoMETA swapchainInfo{
+    XR_TYPE_ENVIRONMENT_DEPTH_SWAPCHAIN_CREATE_INFO_META };
+  swapchainInfo.createFlags = 0;
+  if (!this->XrCheckOutput(vtkOpenXRManager::WarningOutput,
+        ext.xrCreateEnvironmentDepthSwapchainMETA(
+          this->EnvDepthProvider, &swapchainInfo, &this->EnvDepthSwapchain),
+        "Failed to create XR_META_environment_depth swapchain"))
+  {
+    ext.xrDestroyEnvironmentDepthProviderMETA(this->EnvDepthProvider);
+    this->EnvDepthProvider = XR_NULL_HANDLE;
+    return false;
+  }
+
+  // Enumerate swapchain images and store their GL texture IDs.
+  uint32_t imageCount = 0;
+  ext.xrEnumerateEnvironmentDepthSwapchainImagesMETA(
+    this->EnvDepthSwapchain, 0, &imageCount, nullptr);
+
+  std::vector<XrSwapchainImageOpenGLKHR> images(
+    imageCount, { XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_KHR });
+  ext.xrEnumerateEnvironmentDepthSwapchainImagesMETA(this->EnvDepthSwapchain, imageCount,
+    &imageCount, reinterpret_cast<XrSwapchainImageBaseHeader*>(images.data()));
+
+  this->EnvDepthTextureIds.resize(imageCount);
+  for (uint32_t i = 0; i < imageCount; ++i)
+  {
+    this->EnvDepthTextureIds[i] = images[i].image;
+  }
+
+  // Start the provider — this initiates depth capture.
+  if (!this->XrCheckOutput(vtkOpenXRManager::WarningOutput,
+        ext.xrStartEnvironmentDepthProviderMETA(this->EnvDepthProvider),
+        "Failed to start XR_META_environment_depth provider"))
+  {
+    ext.xrDestroyEnvironmentDepthSwapchainMETA(this->EnvDepthSwapchain);
+    this->EnvDepthSwapchain = XR_NULL_HANDLE;
+    ext.xrDestroyEnvironmentDepthProviderMETA(this->EnvDepthProvider);
+    this->EnvDepthProvider = XR_NULL_HANDLE;
+    return false;
+  }
+
+  this->EnvDepthActive = true;
+  vtkDebugWithObjectMacro(nullptr,
+    "Environment depth provider started (" << imageCount << " swapchain images).");
+  return true;
+#else
+  return false;
+#endif
+}
+
+//------------------------------------------------------------------------------
+void vtkOpenXRManager::StopEnvironmentDepth()
+{
+#ifdef XR_META_environment_depth
+  if (!this->EnvDepthActive)
+  {
+    return;
+  }
+
+  xr::ExtensionDispatchTable ext;
+  ext.PopulateDispatchTable(this->Instance);
+
+  if (ext.xrStopEnvironmentDepthProviderMETA && this->EnvDepthProvider != XR_NULL_HANDLE)
+  {
+    ext.xrStopEnvironmentDepthProviderMETA(this->EnvDepthProvider);
+  }
+  if (ext.xrDestroyEnvironmentDepthSwapchainMETA && this->EnvDepthSwapchain != XR_NULL_HANDLE)
+  {
+    ext.xrDestroyEnvironmentDepthSwapchainMETA(this->EnvDepthSwapchain);
+    this->EnvDepthSwapchain = XR_NULL_HANDLE;
+  }
+  if (ext.xrDestroyEnvironmentDepthProviderMETA && this->EnvDepthProvider != XR_NULL_HANDLE)
+  {
+    ext.xrDestroyEnvironmentDepthProviderMETA(this->EnvDepthProvider);
+    this->EnvDepthProvider = XR_NULL_HANDLE;
+  }
+
+  this->EnvDepthTextureIds.clear();
+  this->EnvDepthActive = false;
+#endif
+}
+
+//------------------------------------------------------------------------------
+bool vtkOpenXRManager::AcquireEnvironmentDepthImage()
+{
+#ifdef XR_META_environment_depth
+  xr::ExtensionDispatchTable ext;
+  ext.PopulateDispatchTable(this->Instance);
+
+  if (!ext.xrAcquireEnvironmentDepthImageMETA)
+  {
+    return false;
+  }
+
+  XrEnvironmentDepthImageAcquireInfoMETA acquireInfo{
+    XR_TYPE_ENVIRONMENT_DEPTH_IMAGE_ACQUIRE_INFO_META };
+  acquireInfo.space = this->ReferenceSpace;
+  acquireInfo.displayTime = this->PredictedDisplayTime;
+
+  XrEnvironmentDepthImageMETA depthImage{ XR_TYPE_ENVIRONMENT_DEPTH_IMAGE_META };
+  depthImage.views[0] = { XR_TYPE_ENVIRONMENT_DEPTH_IMAGE_VIEW_META };
+  depthImage.views[1] = { XR_TYPE_ENVIRONMENT_DEPTH_IMAGE_VIEW_META };
+
+  if (!this->XrCheckOutput(vtkOpenXRManager::WarningOutput,
+        ext.xrAcquireEnvironmentDepthImageMETA(
+          this->EnvDepthProvider, &acquireInfo, &depthImage),
+        "Failed to acquire environment depth image"))
+  {
+    return false;
+  }
+
+  if (depthImage.swapchainIndex >= this->EnvDepthTextureIds.size())
+  {
+    vtkWarningWithObjectMacro(nullptr,
+      "Environment depth swapchain index " << depthImage.swapchainIndex << " is out of range ("
+                                           << this->EnvDepthTextureIds.size() << " images).");
+    return false;
+  }
+
+  this->EnvDepthTextureId = this->EnvDepthTextureIds[depthImage.swapchainIndex];
+  this->EnvDepthViews[0] = depthImage.views[0];
+  this->EnvDepthViews[1] = depthImage.views[1];
+  return true;
+#else
+  return false;
+#endif
+}
+
+//------------------------------------------------------------------------------
 std::tuple<uint32_t, uint32_t> vtkOpenXRManager::GetRecommendedImageRectSize()
 {
   if (this->RenderResources->ConfigViews.empty())
@@ -368,6 +536,14 @@ bool vtkOpenXRManager::BeginSession()
   }
 #endif
 
+#ifdef XR_META_environment_depth
+  // Start environment depth now that the session is running.
+  if (this->OptionalExtensions.EnvironmentDepthSupported && !this->EnvDepthActive)
+  {
+    this->StartEnvironmentDepth();
+  }
+#endif
+
   return true;
 }
 
@@ -427,6 +603,14 @@ bool vtkOpenXRManager::WaitAndBeginFrame()
                                          << ") is different than ViewCount (" << viewCount
                                          << ") !");
     }
+
+#ifdef XR_META_environment_depth
+    // Acquire the current frame's real-world depth image for the occlusion pre-pass.
+    if (this->EnvDepthActive)
+    {
+      this->AcquireEnvironmentDepthImage();
+    }
+#endif
   }
 
   return true;
@@ -927,6 +1111,24 @@ std::vector<const char*> vtkOpenXRManager::SelectExtensions(vtkOpenXRRenderWindo
         << "and passthrough access is granted in the Meta XR PC app settings. "
         << "Runtime offers " << extensionCount << " extension(s): " << available);
     }
+
+#ifdef XR_META_environment_depth
+    // Only enable environment depth when real-world depth occlusion will actually be used
+    // (OccludedOpacity < 1.0).  Loading the extension when unused causes
+    // xrAcquireEnvironmentDepthImageMETA to run every frame (via BeginSession ->
+    // StartEnvironmentDepth -> WaitAndBeginFrame -> AcquireEnvironmentDepthImage),
+    // which blocks the render loop and produces position flickering.
+    if (window->GetOccludedOpacity() < 1.0f)
+    {
+      this->OptionalExtensions.EnvironmentDepthSupported =
+        EnableExtensionIfSupported(XR_META_ENVIRONMENT_DEPTH_EXTENSION_NAME);
+      if (!this->OptionalExtensions.EnvironmentDepthSupported)
+      {
+        vtkDebugWithObjectMacro(nullptr,
+          "XR_META_environment_depth is not available; real-world depth occlusion disabled.");
+      }
+    }
+#endif
   }
 
   this->PrintOptionalExtensions();
@@ -972,6 +1174,10 @@ void vtkOpenXRManager::PrintOptionalExtensions()
   if (this->OptionalExtensions.SceneMarkerSupported)
   {
     std::cout << "Optional extensions Scene Marker is supported" << std::endl;
+  }
+  if (this->OptionalExtensions.EnvironmentDepthSupported)
+  {
+    std::cout << "Optional extensions XR_META_environment_depth is supported" << std::endl;
   }
 }
 

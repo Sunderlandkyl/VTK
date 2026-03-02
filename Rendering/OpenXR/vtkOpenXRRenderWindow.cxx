@@ -24,6 +24,10 @@
 
 #include <map> // map
 
+#ifdef XR_META_environment_depth
+#include "vtkOpenXREnvironmentDepthOcclusionPrePass.h"
+#endif
+
 // include what we need for the helper window
 #if defined(_WIN32)
 #include "vtkWin32OpenGLRenderWindow.h"
@@ -388,12 +392,56 @@ void vtkOpenXRRenderWindow::UpdateHMDMatrixPose()
 void vtkOpenXRRenderWindow::StereoUpdate()
 {
   this->Superclass::StereoUpdate();
+
+#ifdef XR_META_environment_depth
+  vtkOpenXRManager& xrManager = vtkOpenXRManager::GetInstance();
+  if (xrManager.IsEnvironmentDepthActive())
+  {
+    // Ensure the post-pass object exists — it handles occlusion post-pass and
+    // debug visualisation. The post-pass runs AFTER each eye's scene render in
+    // StereoMidpoint / StereoRenderComplete, so scene depths are already present
+    // in the depth buffer.  This avoids the timing issue where a pre-pass written
+    // here would be erased by VTK's renderer Clear() before geometry renders.
+    if (!this->EnvDepthPrePass)
+    {
+      this->EnvDepthPrePass = std::make_unique<vtkOpenXREnvironmentDepthOcclusionPrePass>();
+    }
+    // OccludedOpacity < 1.0: ApplyOcclusionPostPass runs after each eye render.
+    // OccludedOpacity == 1.0: depth composition bypassed entirely.
+  }
+#endif
 }
 
 //------------------------------------------------------------------------------
 void vtkOpenXRRenderWindow::StereoMidpoint()
 {
   this->GetState()->vtkglDisable(GL_MULTISAMPLE);
+
+#ifdef XR_META_environment_depth
+  {
+    vtkOpenXRManager& xrManager = vtkOpenXRManager::GetInstance();
+    if (xrManager.IsEnvironmentDepthActive() && this->EnvDepthPrePass)
+    {
+      vtkCamera* cam = this->GetRenderers()->GetFirstRenderer()->GetActiveCamera();
+      // Debug visualisation overlay (shown only when explicitly enabled).
+      if (this->ShowEnvDepthDebugVisualization)
+      {
+        this->EnvDepthPrePass->DebugVisualize(LEFT_EYE, cam, xrManager.GetEnvDepthTextureId(),
+          xrManager.GetEnvDepthViews());
+      }
+      // Post-pass: alpha-based occlusion uses the scene's depth buffer,
+      // so it runs AFTER the scene render and BEFORE blitting the eye.
+      // OccludedOpacity=0.0 fully hides occluded pixels (alpha → 0);
+      // OccludedOpacity in (0,1) partially hides them.
+      if (this->OccludedOpacity < 1.0f)
+      {
+        this->EnvDepthPrePass->ApplyOcclusionPostPass(LEFT_EYE, cam,
+          xrManager.GetEnvDepthTextureId(), xrManager.GetEnvDepthViews(),
+          this->OccludedOpacity, static_cast<float>(this->GetPhysicalScale()));
+      }
+    }
+  }
+#endif
 
   if (this->SwapBuffers)
   {
@@ -405,6 +453,29 @@ void vtkOpenXRRenderWindow::StereoMidpoint()
 void vtkOpenXRRenderWindow::StereoRenderComplete()
 {
   this->GetState()->vtkglDisable(GL_MULTISAMPLE);
+
+#ifdef XR_META_environment_depth
+  {
+    vtkOpenXRManager& xrManager = vtkOpenXRManager::GetInstance();
+    if (xrManager.IsEnvironmentDepthActive() && this->EnvDepthPrePass)
+    {
+      vtkCamera* cam = this->GetRenderers()->GetFirstRenderer()->GetActiveCamera();
+      // Debug visualisation overlay.
+      if (this->ShowEnvDepthDebugVisualization)
+      {
+        this->EnvDepthPrePass->DebugVisualize(RIGHT_EYE, cam, xrManager.GetEnvDepthTextureId(),
+          xrManager.GetEnvDepthViews());
+      }
+      // Post-pass for the right eye.
+      if (this->OccludedOpacity < 1.0f)
+      {
+        this->EnvDepthPrePass->ApplyOcclusionPostPass(RIGHT_EYE, cam,
+          xrManager.GetEnvDepthTextureId(), xrManager.GetEnvDepthViews(),
+          this->OccludedOpacity, static_cast<float>(this->GetPhysicalScale()));
+      }
+    }
+  }
+#endif
 
   if (this->SwapBuffers)
   {

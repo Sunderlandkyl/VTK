@@ -216,6 +216,47 @@ public:
    */
   void StopFBPassthrough();
 
+  /**
+   * Return true if the XR_META_environment_depth extension is supported and was requested.
+   */
+  bool IsEnvironmentDepthSupported() { return this->OptionalExtensions.EnvironmentDepthSupported; }
+
+  /**
+   * Return true if environment depth is currently active (provider started successfully).
+   */
+  bool IsEnvironmentDepthActive() { return this->EnvDepthActive; }
+
+  /**
+   * Start the META environment depth provider and swapchain.
+   * Call from BeginSession() once the session is running.
+   */
+  bool StartEnvironmentDepth();
+
+  /**
+   * Stop the META environment depth provider and release its resources.
+   * Safe to call even if environment depth was never started.
+   */
+  void StopEnvironmentDepth();
+
+  /**
+   * Acquire the current frame's environment depth image.
+   * Must be called each frame from WaitAndBeginFrame() while active.
+   * Stores the result (GL texture ID + per-eye views) for use by the pre-pass.
+   */
+  bool AcquireEnvironmentDepthImage();
+
+  /**
+   * Return the GL texture ID of the current frame's environment depth image,
+   * and the per-eye view info (pose + FOV).
+   * Both are valid only after a successful AcquireEnvironmentDepthImage() call.
+   * These accessors are only available when XR_META_environment_depth is defined
+   * by the OpenXR SDK headers (SDK >= 1.1.36).
+   */
+#ifdef XR_META_environment_depth
+  uint32_t GetEnvDepthTextureId() const { return this->EnvDepthTextureId; }
+  const XrEnvironmentDepthImageViewMETA* GetEnvDepthViews() const { return this->EnvDepthViews; }
+#endif
+
   ///@{
   /**
    * Return true if the current frame should be rendered.
@@ -648,6 +689,7 @@ protected:
     bool SceneUnderstandingSupported{ false };
     bool SceneMarkerSupported{ false };
     bool FBPassthroughSupported{ false };
+    bool EnvironmentDepthSupported{ false };
   } OptionalExtensions;
   ///@}
 
@@ -720,6 +762,16 @@ protected:
   XrPassthroughLayerFB FBPassthroughLayer{ XR_NULL_HANDLE };
 #endif
   bool FBPassthroughActive{ false };
+
+  // XR_META_environment_depth handles and per-frame state
+#ifdef XR_META_environment_depth
+  XrEnvironmentDepthProviderMETA EnvDepthProvider{ XR_NULL_HANDLE };
+  XrEnvironmentDepthSwapchainMETA EnvDepthSwapchain{ XR_NULL_HANDLE };
+  std::vector<uint32_t> EnvDepthTextureIds; // GL texture IDs, one per swapchain image
+  XrEnvironmentDepthImageViewMETA EnvDepthViews[2];
+  uint32_t EnvDepthTextureId{ 0 };
+#endif
+  bool EnvDepthActive{ false };
 
 private:
   vtkOpenXRManager(const vtkOpenXRManager&) = delete;
