@@ -326,41 +326,14 @@ void vtkOpenXRRenderWindow::Render()
 {
   vtkOpenXRManager& xrManager = vtkOpenXRManager::GetInstance();
 
-  // Skip WaitAndBeginFrame if the interactor already called it this frame
-  // (before PollXrActions, to give xrLocateSpace the correct PredictedDisplayTime).
-  if (!xrManager.GetFrameStarted())
-  {
     if (!xrManager.WaitAndBeginFrame())
     {
       return;
-    }
   }
 
   if (this->Internal->SceneObserver)
   {
     this->Internal->SceneObserver->UpdateSceneData();
-  }
-
-  // Apply any pending reference space change to keep the scene stable.
-  // When the OpenXR runtime shifts its tracking origin it emits an
-  // XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING event.  Ignoring it
-  // causes all world-space objects to appear to jump/flicker at the moment
-  // the new origin takes effect.  We compensate by post-multiplying the
-  // physical-to-world matrix with the poseInPreviousSpace transform, which
-  // keeps the rendered scene at the same apparent position.
-  {
-    XrPosef poseInPreviousSpace;
-    if (xrManager.ConsumePendingReferenceSpaceChange(
-          xrManager.GetPredictedDisplayTime(), poseInPreviousSpace))
-    {
-      vtkNew<vtkMatrix4x4> shiftMat;
-      vtkOpenXRUtilities::SetMatrixFromXrPose(shiftMat, poseInPreviousSpace);
-      vtkNew<vtkMatrix4x4> currentPTW;
-      this->GetPhysicalToWorldMatrix(currentPTW);
-      vtkNew<vtkMatrix4x4> newPTW;
-      vtkMatrix4x4::Multiply4x4(currentPTW, shiftMat, newPTW);
-      this->SetPhysicalToWorldMatrix(newPTW);
-    }
   }
 
   this->UpdateHMDMatrixPose();
@@ -397,7 +370,7 @@ void vtkOpenXRRenderWindow::UpdateHMDMatrixPose()
   // a frame where the runtime returned a bad view during a reference-space
   // transition.  Skip the camera update in that case to avoid snapping the
   // camera to the physical origin.
-  {
+  /*{
     const XrQuaternionf& q = xrPose->orientation;
     const double qLenSq = static_cast<double>(q.x) * q.x + static_cast<double>(q.y) * q.y +
       static_cast<double>(q.z) * q.z + static_cast<double>(q.w) * q.w;
@@ -405,7 +378,7 @@ void vtkOpenXRRenderWindow::UpdateHMDMatrixPose()
     {
       return;
     }
-  }
+  }*/
 
   // Convert a XrPosef to a vtk view matrix
   vtkMatrix4x4* hmdToPhysicalMatrix = this->GetDeviceToPhysicalMatrixForDeviceHandle(handle);

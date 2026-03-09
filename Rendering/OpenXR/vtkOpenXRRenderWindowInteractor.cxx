@@ -59,15 +59,6 @@ void vtkOpenXRRenderWindowInteractor::DoOneEvent(
     return;
   }
 
-  // Call WaitAndBeginFrame before PollXrActions so that PredictedDisplayTime
-  // is current when xrLocateSpace is called for controller poses inside
-  // UpdateActionData.  vtkOpenXRRenderWindow::Render will skip the call when
-  // FrameStarted is already true.
-  if (!vtkOpenXRManager::GetInstance().WaitAndBeginFrame())
-  {
-    return;
-  }
-
   this->PollXrActions();
 
   if (this->RecognizeGestures)
@@ -152,9 +143,7 @@ void vtkOpenXRRenderWindowInteractor::ProcessXrEvents()
         vtkDebugMacro(<< "OpenXR event [XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING]");
         const auto stateEvent =
           *reinterpret_cast<const XrEventDataReferenceSpaceChangePending*>(&eventData);
-        // Store the event so the render window can compensate for the tracking-origin
-        // shift when the change-time is reached, preventing scene position flickering.
-        xrManager.SetPendingReferenceSpaceChange(stateEvent);
+        (void)stateEvent;
         break;
       }
 
@@ -276,27 +265,39 @@ void vtkOpenXRRenderWindowInteractor::PollXrActions()
     XrPosef* handPose = this->GetHandPose(hand);
     if (handPose)
     {
-      this->ConvertOpenXRPoseToWorldCoordinates(*handPose, pos, wxyz, ppos, wdir);
-      auto edHand = vtkEventDataDevice3D::New();
-      edHand->SetDevice(hand == vtkOpenXRManager::ControllerIndex::Right
-          ? vtkEventDataDevice::RightController
-          : vtkEventDataDevice::LeftController);
-      edHand->SetWorldPosition(pos);
-      edHand->SetWorldOrientation(wxyz);
-      edHand->SetWorldDirection(wdir);
-      eventDatas[hand].TakeReference(edHand);
-
-      // We should remove this and use event data directly
-      int pointerIndex = static_cast<int>(edHand->GetDevice());
-      this->SetPhysicalEventPosition(ppos[0], ppos[1], ppos[2], pointerIndex);
-      this->SetWorldEventPosition(pos[0], pos[1], pos[2], pointerIndex);
-      this->SetWorldEventOrientation(wxyz[0], wxyz[1], wxyz[2], wxyz[3], pointerIndex);
-
-      // Update DeviceToPhysical matrices, this is a read-write access!
-      vtkMatrix4x4* devicePose = renWin->GetDeviceToPhysicalMatrixForDevice(edHand->GetDevice());
-      if (devicePose)
+      bool handPoseValid = false;
+      ActionData* adHandPose = this->MapActionStruct_Name["handpose"];
+      XrSpaceLocationFlags requiredLocationFlags =
+        XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+      if (adHandPose->ActionStruct.PoseLocations[hand].locationFlags & requiredLocationFlags)
       {
-        vtkOpenXRUtilities::SetMatrixFromXrPose(devicePose, *handPose);
+        handPoseValid = true;
+      }
+
+      if (handPoseValid)
+      {
+        this->ConvertOpenXRPoseToWorldCoordinates(*handPose, pos, wxyz, ppos, wdir);
+        auto edHand = vtkEventDataDevice3D::New();
+        edHand->SetDevice(hand == vtkOpenXRManager::ControllerIndex::Right
+            ? vtkEventDataDevice::RightController
+            : vtkEventDataDevice::LeftController);
+        edHand->SetWorldPosition(pos);
+        edHand->SetWorldOrientation(wxyz);
+        edHand->SetWorldDirection(wdir);
+        eventDatas[hand].TakeReference(edHand);
+
+        // We should remove this and use event data directly
+        int pointerIndex = static_cast<int>(edHand->GetDevice());
+        this->SetPhysicalEventPosition(ppos[0], ppos[1], ppos[2], pointerIndex);
+        this->SetWorldEventPosition(pos[0], pos[1], pos[2], pointerIndex);
+        this->SetWorldEventOrientation(wxyz[0], wxyz[1], wxyz[2], wxyz[3], pointerIndex);
+
+        // Update DeviceToPhysical matrices, this is a read-write access!
+        vtkMatrix4x4* devicePose = renWin->GetDeviceToPhysicalMatrixForDevice(edHand->GetDevice());
+        if (devicePose)
+        {
+          vtkOpenXRUtilities::SetMatrixFromXrPose(devicePose, *handPose);
+        }
       }
     }
   }

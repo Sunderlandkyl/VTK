@@ -268,17 +268,6 @@ public:
 
   ///@{
   /**
-   * Return true if WaitAndBeginFrame has been called for the current frame
-   * but EndFrame has not yet been called.  Used by vtkOpenXRRenderWindow::Render
-   * to avoid calling WaitAndBeginFrame a second time when the interactor has
-   * already called it (before PollXrActions) to ensure controller pose queries
-   * use the current-frame PredictedDisplayTime.
-   */
-  bool GetFrameStarted() const { return this->FrameStarted; }
-  ///@}
-
-  ///@{
-  /**
    * Start the OpenXR session.
    * If successful, SessionRunning becomes true.
    */
@@ -531,23 +520,6 @@ public:
    */
   XrTime GetPredictedDisplayTime() const { return this->PredictedDisplayTime; }
 
-  /**
-   * Store the `XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING` event so that
-   * `ConsumePendingReferenceSpaceChange` can return the payload to the render window
-   * when the change-time has been reached.  Call this from ProcessXrEvents.
-   */
-  void SetPendingReferenceSpaceChange(const XrEventDataReferenceSpaceChangePending& event);
-
-  /**
-   * If a reference space change is pending and \p predictedTime has reached
-   * `changeTime`, fills \a poseOut with `poseInPreviousSpace` (the pose of the
-   * new space's origin in the old space), clears the pending change, and returns
-   * true.  The caller should post-multiply its physical-to-world matrix by the
-   * matrix derived from \a poseOut to keep the rendered scene stable.
-   * Returns false when no change is due yet or the pose is invalid.
-   */
-  bool ConsumePendingReferenceSpaceChange(XrTime predictedTime, XrPosef& poseOut);
-
 protected:
   vtkOpenXRManager();
   ~vtkOpenXRManager() = default;
@@ -776,21 +748,9 @@ protected:
   // render calls. For further details, refer to:
   // https://registry.khronos.org/OpenXR/specs/1.0/man/html/XrFrameState.html
   bool ShouldRenderCurrentFrame = false;
-  // Set to true by WaitAndBeginFrame after xrBeginFrame succeeds, and back to
-  // false by EndFrame.  Allows DoOneEvent to call WaitAndBeginFrame early (so
-  // PollXrActions uses the current-frame PredictedDisplayTime) while
-  // vtkOpenXRRenderWindow::Render can skip a redundant WaitAndBeginFrame call.
-  bool FrameStarted = false;
   // If true, the function UpdateActionData will store
   // pose velocities for pose actions
   bool StorePoseVelocities = false;
-
-  // Pending XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING event.
-  // When the predicted display time reaches changeTime, the render window
-  // must post-multiply its physical-to-world matrix by the poseInPreviousSpace
-  // matrix to keep scene content stable across the tracking-origin jump.
-  bool HasPendingRefSpaceChange = false;
-  XrEventDataReferenceSpaceChangePending PendingRefSpaceChangeEvent = {};
 
   // Last view state and views for which the position and orientation valid bits
   // were set. Used to fall back to a known-good pose when xrLocateViews returns

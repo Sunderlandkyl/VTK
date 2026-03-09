@@ -572,9 +572,6 @@ bool vtkOpenXRManager::WaitAndBeginFrame()
   // Store the value of frame predicted display time that is used in EndFrame
   this->PredictedDisplayTime = frameState.predictedDisplayTime;
 
-  // Mark the frame as started so Render() can skip a redundant WaitAndBeginFrame
-  this->FrameStarted = true;
-
   if (this->ShouldRenderCurrentFrame)
   {
     // Locate the views : this will update view pose and projection fov for each view
@@ -589,9 +586,7 @@ bool vtkOpenXRManager::WaitAndBeginFrame()
             viewCount, &viewCountOutput, this->RenderResources->Views.data()),
           "Failed to locate views !"))
     {
-      // xrBeginFrame has already been called so return true to ensure
-      // xrEndFrame is still called by the render loop.
-      return true;
+      return false;
     }
 
     // Check that the runtime is providing valid pose data.  During startup
@@ -631,11 +626,6 @@ bool vtkOpenXRManager::WaitAndBeginFrame()
     }
 
 #ifdef XR_META_environment_depth
-    // Defer environment depth provider creation until the first rendered frame so
-    // that xrWaitFrame/xrBeginFrame have run and the passthrough subsystem is ready.
-    // Attempting to create the provider synchronously in BeginSession() (right after
-    // xrPassthroughStartFB) returns XR_ERROR_UNKNOWN_PASSTHROUGH_FB on the Meta
-    // runtime because the depth hardware has not yet completed its warm-up cycle.
     if (this->OptionalExtensions.EnvironmentDepthSupported && !this->EnvDepthActive)
     {
       this->StartEnvironmentDepth();
@@ -838,9 +828,8 @@ bool vtkOpenXRManager::EndFrame()
     // Add the layer to the submitted layers
     layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&layer));
   }
-  // Reset should render state and frame-started flag
+  // Reset should render state
   this->ShouldRenderCurrentFrame = false;
-  this->FrameStarted = false;
 
   // Submit the composition layers for the predicted display time.
   // If the frame shouldn't be rendered, submit an empty vector
@@ -1895,46 +1884,25 @@ bool vtkOpenXRManager::UpdateActionData(Action_t& action_t, const int hand)
         return false;
       }
 
-      // Always locate the pose space when a valid handle exists, regardless of
-      // isActive.  isActive becomes false when the session loses focus
-      // (XR_SESSION_NOT_FOCUSED), but the space handle remains valid and
-      // xrLocateSpace will return a fresh pose with appropriate locationFlags.
-      // Skipping the call when isActive==false leaves the pose at its last
-      // value (or zeroed on first frame), which caused the controller to snap
-      // to the physical origin whenever the session was not focused.
-      if (action_t.PoseSpaces[hand] != XR_NULL_HANDLE)
+      if (action_t.States[hand]._pose.isActive)
       {
-        XrSpaceLocation newLocation{ XR_TYPE_SPACE_LOCATION };
-        XrSpaceVelocity newVelocity{ XR_TYPE_SPACE_VELOCITY };
+        action_t.PoseLocations[hand].type = XR_TYPE_SPACE_LOCATION;
+        action_t.PoseLocations[hand].next = nullptr;
 
         if (this->StorePoseVelocities)
         {
-          newLocation.next = &newVelocity;
+          action_t.PoseVelocities[hand].type = XR_TYPE_SPACE_VELOCITY;
+          action_t.PoseVelocities[hand].next = nullptr;
+          action_t.PoseLocations[hand].next = &action_t.PoseVelocities[hand];
         }
 
         // Store the position of the hand
-        if (!this->XrCheckOutput(vtkOpenXRManager::DebugOutput,
+        if (!this->XrCheckOutput(vtkOpenXRManager::ErrorOutput,
               xrLocateSpace(action_t.PoseSpaces[hand], this->ReferenceSpace,
-                this->PredictedDisplayTime, &newLocation),
+                this->PredictedDisplayTime, &action_t.PoseLocations[hand]),
               "Failed to locate hand space"))
         {
           return false;
-        }
-
-        // Only overwrite the stored pose when the runtime reports a valid location.
-        // When locationFlags lack the valid bits (e.g. controller asleep or
-        // tracking lost), the returned pose is undefined and may be zero.
-        // Keeping the last valid pose prevents the controller from snapping to
-        // the physical origin during those transient periods.
-        const XrSpaceLocationFlags requiredFlags =
-          XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
-        if ((newLocation.locationFlags & requiredFlags) == requiredFlags)
-        {
-          action_t.PoseLocations[hand] = newLocation;
-          if (this->StorePoseVelocities)
-          {
-            action_t.PoseVelocities[hand] = newVelocity;
-          }
         }
       }
 
@@ -1976,36 +1944,6 @@ bool vtkOpenXRManager::ApplyVibration(const Action_t& actionT, const int hand,
   {
     return false;
   }
-  return true;
-}
-
-//------------------------------------------------------------------------------
-void vtkOpenXRManager::SetPendingReferenceSpaceChange(
-  const XrEventDataReferenceSpaceChangePending& event)
-{
-  this->HasPendingRefSpaceChange = true;
-  this->PendingRefSpaceChangeEvent = event;
-}
-
-//------------------------------------------------------------------------------
-bool vtkOpenXRManager::ConsumePendingReferenceSpaceChange(XrTime predictedTime, XrPosef& poseOut)
-{
-  if (!this->HasPendingRefSpaceChange)
-  {
-    return false;
-  }
-  if (predictedTime < this->PendingRefSpaceChangeEvent.changeTime)
-  {
-    return false;
-  }
-  if (!this->PendingRefSpaceChangeEvent.poseValid)
-  {
-    // The spec says pose is invalid — we cannot compensate; just clear the event.
-    this->HasPendingRefSpaceChange = false;
-    return false;
-  }
-  poseOut = this->PendingRefSpaceChangeEvent.poseInPreviousSpace;
-  this->HasPendingRefSpaceChange = false;
   return true;
 }
 
