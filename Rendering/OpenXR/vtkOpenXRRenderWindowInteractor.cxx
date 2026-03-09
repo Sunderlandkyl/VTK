@@ -59,6 +59,15 @@ void vtkOpenXRRenderWindowInteractor::DoOneEvent(
     return;
   }
 
+  // Call WaitAndBeginFrame before PollXrActions so that PredictedDisplayTime
+  // is current when xrLocateSpace is called for controller poses inside
+  // UpdateActionData.  vtkOpenXRRenderWindow::Render will skip the call when
+  // FrameStarted is already true.
+  if (!vtkOpenXRManager::GetInstance().WaitAndBeginFrame())
+  {
+    return;
+  }
+
   this->PollXrActions();
 
   if (this->RecognizeGestures)
@@ -143,7 +152,9 @@ void vtkOpenXRRenderWindowInteractor::ProcessXrEvents()
         vtkDebugMacro(<< "OpenXR event [XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING]");
         const auto stateEvent =
           *reinterpret_cast<const XrEventDataReferenceSpaceChangePending*>(&eventData);
-        (void)stateEvent;
+        // Store the event so the render window can compensate for the tracking-origin
+        // shift when the change-time is reached, preventing scene position flickering.
+        xrManager.SetPendingReferenceSpaceChange(stateEvent);
         break;
       }
 

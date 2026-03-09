@@ -220,8 +220,8 @@ bool vtkOpenXRManager::StartFBPassthrough()
 
   if (!ext.xrCreatePassthroughFB)
   {
-    vtkWarningWithObjectMacro(nullptr,
-      "xrCreatePassthroughFB function pointer could not be loaded.");
+    vtkWarningWithObjectMacro(
+      nullptr, "xrCreatePassthroughFB function pointer could not be loaded.");
     return false;
   }
 
@@ -253,8 +253,8 @@ bool vtkOpenXRManager::StartFBPassthrough()
   // is running (XR_SESSION_STATE_READY or later).
   return true;
 #else
-  vtkWarningWithObjectMacro(nullptr,
-    "XR_FB_passthrough is not available in this OpenXR SDK build.");
+  vtkWarningWithObjectMacro(
+    nullptr, "XR_FB_passthrough is not available in this OpenXR SDK build.");
   return false;
 #endif
 }
@@ -296,8 +296,8 @@ bool vtkOpenXRManager::StartEnvironmentDepth()
 #ifdef XR_META_environment_depth
   if (!this->OptionalExtensions.EnvironmentDepthSupported)
   {
-    vtkWarningWithObjectMacro(nullptr,
-      "XR_META_environment_depth is not supported by this runtime.");
+    vtkWarningWithObjectMacro(
+      nullptr, "XR_META_environment_depth is not supported by this runtime.");
     return false;
   }
 
@@ -306,14 +306,15 @@ bool vtkOpenXRManager::StartEnvironmentDepth()
 
   if (!ext.xrCreateEnvironmentDepthProviderMETA)
   {
-    vtkWarningWithObjectMacro(nullptr,
-      "xrCreateEnvironmentDepthProviderMETA function pointer could not be loaded.");
+    vtkWarningWithObjectMacro(
+      nullptr, "xrCreateEnvironmentDepthProviderMETA function pointer could not be loaded.");
     return false;
   }
 
   // Create the depth provider.
   XrEnvironmentDepthProviderCreateInfoMETA providerInfo{
-    XR_TYPE_ENVIRONMENT_DEPTH_PROVIDER_CREATE_INFO_META };
+    XR_TYPE_ENVIRONMENT_DEPTH_PROVIDER_CREATE_INFO_META
+  };
   providerInfo.createFlags = 0;
   if (!this->XrCheckOutput(vtkOpenXRManager::WarningOutput,
         ext.xrCreateEnvironmentDepthProviderMETA(
@@ -325,7 +326,8 @@ bool vtkOpenXRManager::StartEnvironmentDepth()
 
   // Create the depth swapchain.
   XrEnvironmentDepthSwapchainCreateInfoMETA swapchainInfo{
-    XR_TYPE_ENVIRONMENT_DEPTH_SWAPCHAIN_CREATE_INFO_META };
+    XR_TYPE_ENVIRONMENT_DEPTH_SWAPCHAIN_CREATE_INFO_META
+  };
   swapchainInfo.createFlags = 0;
   if (!this->XrCheckOutput(vtkOpenXRManager::WarningOutput,
         ext.xrCreateEnvironmentDepthSwapchainMETA(
@@ -342,8 +344,7 @@ bool vtkOpenXRManager::StartEnvironmentDepth()
   ext.xrEnumerateEnvironmentDepthSwapchainImagesMETA(
     this->EnvDepthSwapchain, 0, &imageCount, nullptr);
 
-  std::vector<XrSwapchainImageOpenGLKHR> images(
-    imageCount, { XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_KHR });
+  std::vector<XrSwapchainImageOpenGLKHR> images(imageCount, { XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_KHR });
   ext.xrEnumerateEnvironmentDepthSwapchainImagesMETA(this->EnvDepthSwapchain, imageCount,
     &imageCount, reinterpret_cast<XrSwapchainImageBaseHeader*>(images.data()));
 
@@ -366,8 +367,8 @@ bool vtkOpenXRManager::StartEnvironmentDepth()
   }
 
   this->EnvDepthActive = true;
-  vtkDebugWithObjectMacro(nullptr,
-    "Environment depth provider started (" << imageCount << " swapchain images).");
+  vtkDebugWithObjectMacro(
+    nullptr, "Environment depth provider started (" << imageCount << " swapchain images).");
   return true;
 #else
   return false;
@@ -419,7 +420,8 @@ bool vtkOpenXRManager::AcquireEnvironmentDepthImage()
   }
 
   XrEnvironmentDepthImageAcquireInfoMETA acquireInfo{
-    XR_TYPE_ENVIRONMENT_DEPTH_IMAGE_ACQUIRE_INFO_META };
+    XR_TYPE_ENVIRONMENT_DEPTH_IMAGE_ACQUIRE_INFO_META
+  };
   acquireInfo.space = this->ReferenceSpace;
   acquireInfo.displayTime = this->PredictedDisplayTime;
 
@@ -428,8 +430,7 @@ bool vtkOpenXRManager::AcquireEnvironmentDepthImage()
   depthImage.views[1] = { XR_TYPE_ENVIRONMENT_DEPTH_IMAGE_VIEW_META };
 
   if (!this->XrCheckOutput(vtkOpenXRManager::WarningOutput,
-        ext.xrAcquireEnvironmentDepthImageMETA(
-          this->EnvDepthProvider, &acquireInfo, &depthImage),
+        ext.xrAcquireEnvironmentDepthImageMETA(this->EnvDepthProvider, &acquireInfo, &depthImage),
         "Failed to acquire environment depth image"))
   {
     return false;
@@ -526,21 +527,12 @@ bool vtkOpenXRManager::BeginSession()
     if (ext.xrPassthroughStartFB)
     {
       if (this->XrCheckOutput(vtkOpenXRManager::WarningOutput,
-            ext.xrPassthroughStartFB(this->FBPassthrough),
-            "Failed to start XR_FB_passthrough"))
+            ext.xrPassthroughStartFB(this->FBPassthrough), "Failed to start XR_FB_passthrough"))
       {
         this->FBPassthroughActive = true;
         vtkDebugWithObjectMacro(nullptr, "FB passthrough started.");
       }
     }
-  }
-#endif
-
-#ifdef XR_META_environment_depth
-  // Start environment depth now that the session is running.
-  if (this->OptionalExtensions.EnvironmentDepthSupported && !this->EnvDepthActive)
-  {
-    this->StartEnvironmentDepth();
   }
 #endif
 
@@ -580,6 +572,9 @@ bool vtkOpenXRManager::WaitAndBeginFrame()
   // Store the value of frame predicted display time that is used in EndFrame
   this->PredictedDisplayTime = frameState.predictedDisplayTime;
 
+  // Mark the frame as started so Render() can skip a redundant WaitAndBeginFrame
+  this->FrameStarted = true;
+
   if (this->ShouldRenderCurrentFrame)
   {
     // Locate the views : this will update view pose and projection fov for each view
@@ -594,7 +589,38 @@ bool vtkOpenXRManager::WaitAndBeginFrame()
             viewCount, &viewCountOutput, this->RenderResources->Views.data()),
           "Failed to locate views !"))
     {
-      return false;
+      // xrBeginFrame has already been called so return true to ensure
+      // xrEndFrame is still called by the render loop.
+      return true;
+    }
+
+    // Check that the runtime is providing valid pose data.  During startup
+    // warm-up or brief tracking loss the valid bits may be unset, in which
+    // case the pose values must not be used.
+    const XrViewStateFlags requiredFlags =
+      XR_VIEW_STATE_POSITION_VALID_BIT | XR_VIEW_STATE_ORIENTATION_VALID_BIT;
+    if ((this->RenderResources->ViewState.viewStateFlags & requiredFlags) == requiredFlags)
+    {
+      // Cache the last known-good view state and per-eye views so we can fall
+      // back to them on frames where the runtime returns invalid flags.
+      this->LastValidViewState = this->RenderResources->ViewState;
+      this->LastValidViews = this->RenderResources->Views;
+    }
+    else if ((this->LastValidViewState.viewStateFlags & requiredFlags) == requiredFlags)
+    {
+      // Pose is invalid this frame but we have a prior good pose — use it so
+      // we continue to submit a valid projection layer.  This prevents a black
+      // screen on passthrough headsets that use XR_ENVIRONMENT_BLEND_MODE_OPAQUE,
+      // where submitting no projection layer results in a fully black frame
+      // instead of showing the passthrough camera feed.
+      this->RenderResources->ViewState = this->LastValidViewState;
+      this->RenderResources->Views = this->LastValidViews;
+    }
+    else
+    {
+      // No valid pose has been received yet (first few frames at startup).
+      // Skip rendering entirely until we have something useful to show.
+      this->ShouldRenderCurrentFrame = false;
     }
 
     if (viewCountOutput != viewCount)
@@ -605,6 +631,15 @@ bool vtkOpenXRManager::WaitAndBeginFrame()
     }
 
 #ifdef XR_META_environment_depth
+    // Defer environment depth provider creation until the first rendered frame so
+    // that xrWaitFrame/xrBeginFrame have run and the passthrough subsystem is ready.
+    // Attempting to create the provider synchronously in BeginSession() (right after
+    // xrPassthroughStartFB) returns XR_ERROR_UNKNOWN_PASSTHROUGH_FB on the Meta
+    // runtime because the depth hardware has not yet completed its warm-up cycle.
+    if (this->OptionalExtensions.EnvironmentDepthSupported && !this->EnvDepthActive)
+    {
+      this->StartEnvironmentDepth();
+    }
     // Acquire the current frame's real-world depth image for the occlusion pre-pass.
     if (this->EnvDepthActive)
     {
@@ -766,7 +801,8 @@ bool vtkOpenXRManager::EndFrame()
 #ifdef XR_FB_passthrough
   // Declared here so it stays in scope until xrEndFrame is called below.
   XrCompositionLayerPassthroughFB passthroughCompositionLayer{
-    XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB };
+    XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB
+  };
 #endif
   std::vector<XrCompositionLayerBaseHeader*> layers;
 
@@ -779,8 +815,7 @@ bool vtkOpenXRManager::EndFrame()
     passthroughCompositionLayer.flags = 0;
     passthroughCompositionLayer.space = XR_NULL_HANDLE;
     passthroughCompositionLayer.layerHandle = this->FBPassthroughLayer;
-    layers.push_back(
-      reinterpret_cast<XrCompositionLayerBaseHeader*>(&passthroughCompositionLayer));
+    layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&passthroughCompositionLayer));
   }
 #endif
 
@@ -793,8 +828,7 @@ bool vtkOpenXRManager::EndFrame()
     // is set to blend content with the environment.
     // For FB passthrough we also need the alpha bit so that transparent pixels in the rendered
     // frame reveal the passthrough camera feed from the underlying passthrough layer.
-    layer.layerFlags =
-      (this->OptionalExtensions.RemotingSupported || this->FBPassthroughActive)
+    layer.layerFlags = (this->OptionalExtensions.RemotingSupported || this->FBPassthroughActive)
       ? XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT
       : 0;
     layer.space = this->ReferenceSpace;
@@ -804,8 +838,9 @@ bool vtkOpenXRManager::EndFrame()
     // Add the layer to the submitted layers
     layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&layer));
   }
-  // Reset should render state
+  // Reset should render state and frame-started flag
   this->ShouldRenderCurrentFrame = false;
+  this->FrameStarted = false;
 
   // Submit the composition layers for the predicted display time.
   // If the frame shouldn't be rendered, submit an empty vector
@@ -1104,12 +1139,12 @@ std::vector<const char*> vtkOpenXRManager::SelectExtensions(vtkOpenXRRenderWindo
         }
         available += extensionProperties[i].extensionName;
       }
-      vtkWarningWithObjectMacro(nullptr,
-        << "XR_FB_passthrough (\"" << XR_FB_PASSTHROUGH_EXTENSION_NAME
-        << "\") is not in the runtime's extension list. "
-        << "For Meta Quest Link, ensure developer mode is enabled on the headset "
-        << "and passthrough access is granted in the Meta XR PC app settings. "
-        << "Runtime offers " << extensionCount << " extension(s): " << available);
+      vtkWarningWithObjectMacro(
+        nullptr, << "XR_FB_passthrough (\"" << XR_FB_PASSTHROUGH_EXTENSION_NAME
+                 << "\") is not in the runtime's extension list. "
+                 << "For Meta Quest Link, ensure developer mode is enabled on the headset "
+                 << "and passthrough access is granted in the Meta XR PC app settings. "
+                 << "Runtime offers " << extensionCount << " extension(s): " << available);
     }
 
 #ifdef XR_META_environment_depth
@@ -1174,6 +1209,10 @@ void vtkOpenXRManager::PrintOptionalExtensions()
   if (this->OptionalExtensions.SceneMarkerSupported)
   {
     std::cout << "Optional extensions Scene Marker is supported" << std::endl;
+  }
+  if (this->OptionalExtensions.FBPassthroughSupported)
+  {
+    std::cout << "Optional extensions XR_FB_passthrough is supported" << std::endl;
   }
   if (this->OptionalExtensions.EnvironmentDepthSupported)
   {
@@ -1856,25 +1895,46 @@ bool vtkOpenXRManager::UpdateActionData(Action_t& action_t, const int hand)
         return false;
       }
 
-      if (action_t.States[hand]._pose.isActive)
+      // Always locate the pose space when a valid handle exists, regardless of
+      // isActive.  isActive becomes false when the session loses focus
+      // (XR_SESSION_NOT_FOCUSED), but the space handle remains valid and
+      // xrLocateSpace will return a fresh pose with appropriate locationFlags.
+      // Skipping the call when isActive==false leaves the pose at its last
+      // value (or zeroed on first frame), which caused the controller to snap
+      // to the physical origin whenever the session was not focused.
+      if (action_t.PoseSpaces[hand] != XR_NULL_HANDLE)
       {
-        action_t.PoseLocations[hand].type = XR_TYPE_SPACE_LOCATION;
-        action_t.PoseLocations[hand].next = nullptr;
+        XrSpaceLocation newLocation{ XR_TYPE_SPACE_LOCATION };
+        XrSpaceVelocity newVelocity{ XR_TYPE_SPACE_VELOCITY };
 
         if (this->StorePoseVelocities)
         {
-          action_t.PoseVelocities[hand].type = XR_TYPE_SPACE_VELOCITY;
-          action_t.PoseVelocities[hand].next = nullptr;
-          action_t.PoseLocations[hand].next = &action_t.PoseVelocities[hand];
+          newLocation.next = &newVelocity;
         }
 
         // Store the position of the hand
-        if (!this->XrCheckOutput(vtkOpenXRManager::ErrorOutput,
+        if (!this->XrCheckOutput(vtkOpenXRManager::DebugOutput,
               xrLocateSpace(action_t.PoseSpaces[hand], this->ReferenceSpace,
-                this->PredictedDisplayTime, &action_t.PoseLocations[hand]),
+                this->PredictedDisplayTime, &newLocation),
               "Failed to locate hand space"))
         {
           return false;
+        }
+
+        // Only overwrite the stored pose when the runtime reports a valid location.
+        // When locationFlags lack the valid bits (e.g. controller asleep or
+        // tracking lost), the returned pose is undefined and may be zero.
+        // Keeping the last valid pose prevents the controller from snapping to
+        // the physical origin during those transient periods.
+        const XrSpaceLocationFlags requiredFlags =
+          XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+        if ((newLocation.locationFlags & requiredFlags) == requiredFlags)
+        {
+          action_t.PoseLocations[hand] = newLocation;
+          if (this->StorePoseVelocities)
+          {
+            action_t.PoseVelocities[hand] = newVelocity;
+          }
         }
       }
 
@@ -1918,4 +1978,35 @@ bool vtkOpenXRManager::ApplyVibration(const Action_t& actionT, const int hand,
   }
   return true;
 }
+
+//------------------------------------------------------------------------------
+void vtkOpenXRManager::SetPendingReferenceSpaceChange(
+  const XrEventDataReferenceSpaceChangePending& event)
+{
+  this->HasPendingRefSpaceChange = true;
+  this->PendingRefSpaceChangeEvent = event;
+}
+
+//------------------------------------------------------------------------------
+bool vtkOpenXRManager::ConsumePendingReferenceSpaceChange(XrTime predictedTime, XrPosef& poseOut)
+{
+  if (!this->HasPendingRefSpaceChange)
+  {
+    return false;
+  }
+  if (predictedTime < this->PendingRefSpaceChangeEvent.changeTime)
+  {
+    return false;
+  }
+  if (!this->PendingRefSpaceChangeEvent.poseValid)
+  {
+    // The spec says pose is invalid — we cannot compensate; just clear the event.
+    this->HasPendingRefSpaceChange = false;
+    return false;
+  }
+  poseOut = this->PendingRefSpaceChangeEvent.poseInPreviousSpace;
+  this->HasPendingRefSpaceChange = false;
+  return true;
+}
+
 VTK_ABI_NAMESPACE_END

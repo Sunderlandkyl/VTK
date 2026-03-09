@@ -297,8 +297,8 @@ bool vtkOpenXRRenderWindow::IsPassthroughActive() const
   auto& xrManager = vtkOpenXRManager::GetInstance();
   // Passthrough is active either via the standard ALPHA_BLEND environment blend
   // mode, or via the Meta-specific XR_FB_passthrough composition layer.
-  return xrManager.GetEnvironmentBlendMode() == XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND
-    || xrManager.IsFBPassthroughActive();
+  return xrManager.GetEnvironmentBlendMode() == XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND ||
+    xrManager.IsFBPassthroughActive();
 }
 
 //------------------------------------------------------------------------------
@@ -326,14 +326,41 @@ void vtkOpenXRRenderWindow::Render()
 {
   vtkOpenXRManager& xrManager = vtkOpenXRManager::GetInstance();
 
-  if (!xrManager.WaitAndBeginFrame())
+  // Skip WaitAndBeginFrame if the interactor already called it this frame
+  // (before PollXrActions, to give xrLocateSpace the correct PredictedDisplayTime).
+  if (!xrManager.GetFrameStarted())
   {
-    return;
+    if (!xrManager.WaitAndBeginFrame())
+    {
+      return;
+    }
   }
 
   if (this->Internal->SceneObserver)
   {
     this->Internal->SceneObserver->UpdateSceneData();
+  }
+
+  // Apply any pending reference space change to keep the scene stable.
+  // When the OpenXR runtime shifts its tracking origin it emits an
+  // XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING event.  Ignoring it
+  // causes all world-space objects to appear to jump/flicker at the moment
+  // the new origin takes effect.  We compensate by post-multiplying the
+  // physical-to-world matrix with the poseInPreviousSpace transform, which
+  // keeps the rendered scene at the same apparent position.
+  {
+    XrPosef poseInPreviousSpace;
+    if (xrManager.ConsumePendingReferenceSpaceChange(
+          xrManager.GetPredictedDisplayTime(), poseInPreviousSpace))
+    {
+      vtkNew<vtkMatrix4x4> shiftMat;
+      vtkOpenXRUtilities::SetMatrixFromXrPose(shiftMat, poseInPreviousSpace);
+      vtkNew<vtkMatrix4x4> currentPTW;
+      this->GetPhysicalToWorldMatrix(currentPTW);
+      vtkNew<vtkMatrix4x4> newPTW;
+      vtkMatrix4x4::Multiply4x4(currentPTW, shiftMat, newPTW);
+      this->SetPhysicalToWorldMatrix(newPTW);
+    }
   }
 
   this->UpdateHMDMatrixPose();
@@ -356,13 +383,30 @@ void vtkOpenXRRenderWindow::UpdateHMDMatrixPose()
 
   // use left eye as stand in for HMD right now
   // todo add event for head pose
-
+  
   const XrPosef* xrPose = vtkOpenXRManager::GetInstance().GetViewPose(LEFT_EYE);
   if (xrPose == nullptr)
   {
     vtkErrorMacro(<< "No pose for left eye");
     return;
   }
+
+  // Validate the orientation quaternion before using the pose.  A zero or
+  // near-zero quaternion (squared length < 0.5) indicates an uninitialized or
+  // invalid view — e.g. the very first frame before xrLocateViews has run, or
+  // a frame where the runtime returned a bad view during a reference-space
+  // transition.  Skip the camera update in that case to avoid snapping the
+  // camera to the physical origin.
+  {
+    const XrQuaternionf& q = xrPose->orientation;
+    const double qLenSq = static_cast<double>(q.x) * q.x + static_cast<double>(q.y) * q.y +
+      static_cast<double>(q.z) * q.z + static_cast<double>(q.w) * q.w;
+    if (qLenSq < 0.5)
+    {
+      return;
+    }
+  }
+
   // Convert a XrPosef to a vtk view matrix
   vtkMatrix4x4* hmdToPhysicalMatrix = this->GetDeviceToPhysicalMatrixForDeviceHandle(handle);
   vtkOpenXRUtilities::SetMatrixFromXrPose(hmdToPhysicalMatrix, *xrPose);
@@ -426,8 +470,8 @@ void vtkOpenXRRenderWindow::StereoMidpoint()
       // Debug visualisation overlay (shown only when explicitly enabled).
       if (this->ShowEnvDepthDebugVisualization)
       {
-        this->EnvDepthPrePass->DebugVisualize(LEFT_EYE, cam, xrManager.GetEnvDepthTextureId(),
-          xrManager.GetEnvDepthViews());
+        this->EnvDepthPrePass->DebugVisualize(
+          LEFT_EYE, cam, xrManager.GetEnvDepthTextureId(), xrManager.GetEnvDepthViews());
       }
       // Post-pass: alpha-based occlusion uses the scene's depth buffer,
       // so it runs AFTER the scene render and BEFORE blitting the eye.
@@ -436,8 +480,8 @@ void vtkOpenXRRenderWindow::StereoMidpoint()
       if (this->OccludedOpacity < 1.0f)
       {
         this->EnvDepthPrePass->ApplyOcclusionPostPass(LEFT_EYE, cam,
-          xrManager.GetEnvDepthTextureId(), xrManager.GetEnvDepthViews(),
-          this->OccludedOpacity, static_cast<float>(this->GetPhysicalScale()));
+          xrManager.GetEnvDepthTextureId(), xrManager.GetEnvDepthViews(), this->OccludedOpacity,
+          static_cast<float>(this->GetPhysicalScale()));
       }
     }
   }
@@ -463,15 +507,15 @@ void vtkOpenXRRenderWindow::StereoRenderComplete()
       // Debug visualisation overlay.
       if (this->ShowEnvDepthDebugVisualization)
       {
-        this->EnvDepthPrePass->DebugVisualize(RIGHT_EYE, cam, xrManager.GetEnvDepthTextureId(),
-          xrManager.GetEnvDepthViews());
+        this->EnvDepthPrePass->DebugVisualize(
+          RIGHT_EYE, cam, xrManager.GetEnvDepthTextureId(), xrManager.GetEnvDepthViews());
       }
       // Post-pass for the right eye.
       if (this->OccludedOpacity < 1.0f)
       {
         this->EnvDepthPrePass->ApplyOcclusionPostPass(RIGHT_EYE, cam,
-          xrManager.GetEnvDepthTextureId(), xrManager.GetEnvDepthViews(),
-          this->OccludedOpacity, static_cast<float>(this->GetPhysicalScale()));
+          xrManager.GetEnvDepthTextureId(), xrManager.GetEnvDepthViews(), this->OccludedOpacity,
+          static_cast<float>(this->GetPhysicalScale()));
       }
     }
   }
@@ -620,7 +664,7 @@ void vtkOpenXRRenderWindow::RenderFramebuffer(FramebufferDesc& framebufferDesc)
   if (vtkOpenXRManager::GetInstance().IsDepthExtensionSupported())
   {
     glBlitFramebuffer(0, 0, this->Size[0], this->Size[1], 0, 0, this->Size[0], this->Size[1],
-      GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+      GL_DEPTH_BUFFER_BIT, GL_LINEAR);
   }
 
   this->GetState()->PopDrawFramebufferBinding();

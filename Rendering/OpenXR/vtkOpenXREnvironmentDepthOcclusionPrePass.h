@@ -74,9 +74,12 @@ public:
    * Run AFTER the scene render (and DebugVisualize if desired), BEFORE
    * submitting the eye to the compositor.
    *
-   * For each pixel where the virtual geometry is BEHIND the real-world surface
-   * (determined by comparing the env-depth camera depth against the current
-   * scene depth buffer), the pixel's alpha is multiplied by @p occludedOpacity:
+   * The env-depth texture is Gaussian-blurred (in its own texel space) before
+   * the depth comparison, smoothing away blockiness caused by the limited
+   * resolution of the depth sensor.  The blurred depth values are then
+   * compared against the scene's depth buffer: pixels where the real-world
+   * surface is closer than the rendered virtual geometry have their alpha
+   * multiplied by @p occludedOpacity:
    *
    *   - occludedOpacity = 0.0  → fully occluded  (alpha → 0, invisible)
    *   - occludedOpacity = 0.5  → half transparent (alpha → alpha * 0.5)
@@ -84,22 +87,24 @@ public:
    *
    * The currently-bound framebuffer's depth buffer must contain the scene's
    * rendered depths (i.e. no depth pre-pass should be used when calling this).
+   *
+   * @param sigmaTexels  Gaussian sigma in texels of the env-depth texture.
+   *                     Controls how much the depth image is blurred before
+   *                     comparison. Values in [1, 5] are typical; default 3.
    */
   void ApplyOcclusionPostPass(uint32_t eye, vtkCamera* camera, uint32_t envDepthGLTexture,
     const XrEnvironmentDepthImageViewMETA views[2], float occludedOpacity,
-    float physicalScale = 1.0f);
+    float physicalScale = 1.0f, float sigmaTexels = 3.0f);
 
 private:
-  // Compile and link the fullscreen depth-occlusion GLSL program, and create
-  // an empty VAO for the attribute-less fullscreen triangle draw.
   void BuildProgram();
   void BuildDebugProgram();
   void BuildOcclusionPostPassProgram();
 
-  uint32_t Program{ 0 };                  // GL program object (same width as GLuint)
-  uint32_t DebugProgram{ 0 };             // GL program for debug visualisation
-  uint32_t OcclusionPostPassProgram{ 0 }; // GL program for partial occlusion post-pass
-  uint32_t VAO{ 0 };                      // Empty VAO for attribute-less fullscreen triangle
+  uint32_t Program{ 0 };                   // GL program object (same width as GLuint)
+  uint32_t DebugProgram{ 0 };              // GL program for debug visualisation
+  uint32_t OcclusionPostPassProgram{ 0 };  // GL program for partial occlusion post-pass
+  uint32_t VAO{ 0 };                       // Empty VAO for attribute-less fullscreen triangle
 };
 
 VTK_ABI_NAMESPACE_END

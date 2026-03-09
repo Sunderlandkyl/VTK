@@ -386,6 +386,11 @@ uniform int  eye;
 //   0.5 = half transparent   (result alpha → 0.5 * original)
 uniform float occludedOpacity;
 
+// Gaussian sigma in texels of the env-depth texture.  Blurs the raw depth
+// values before the depth comparison so that low-resolution sensor data does
+// not produce a blocky occlusion boundary.
+uniform float sigmaTexels;
+
 in  vec2 vTexCoord;
 out vec4 fragColor;
 
@@ -423,11 +428,33 @@ void main()
         discard;
     }
 
-    // 5. Sample real-world depth (metres, euclidean)
-    float realDepth = texture(envDepthTex, vec3(u, v, float(eye))).r;
-    if (realDepth <= 0.0)
+    // 5. Sample real-world depth (metres, euclidean) with a Gaussian blur over
+    //    the env-depth texture.  This smooths the raw depth values from the
+    //    low-resolution sensor before comparison so that the resulting occlusion
+    //    boundary is not limited by the sensor's pixel grid.
+    //    Only valid (non-zero) depth texels contribute to the weighted sum,
+    //    so that missing/invalid pixels at the sensor boundary do not bias the
+    //    depth estimate inward.
+    float realDepth;
     {
-        discard;
+        ivec3 edSize     = textureSize(envDepthTex, 0);
+        vec2  edTexelSize = 1.0 / vec2(edSize.xy);
+        float s2         = 2.0 * sigmaTexels * sigmaTexels;
+        float depthAcc   = 0.0;
+        float wSum       = 0.0;
+        for (int dy = -2; dy <= 2; ++dy)
+        {
+            for (int dx = -2; dx <= 2; ++dx)
+            {
+                float w   = exp(-float(dx * dx + dy * dy) / s2);
+                vec2  uv2 = clamp(vec2(u, v) + vec2(float(dx), float(dy)) * edTexelSize,
+                                  0.0, 1.0);
+                float d   = texture(envDepthTex, vec3(uv2, float(eye))).r;
+                if (d > 0.0) { depthAcc += w * d; wSum += w; }
+            }
+        }
+        if (wSum <= 0.0) { discard; }
+        realDepth = depthAcc / wSum;
     }
 
     // 6. Reconstruct physical-space surface point
@@ -439,7 +466,16 @@ void main()
     // 7. Re-project to VR clip space using VTK's own physical→clip matrix.
     //    This ensures gl_FragDepth is on the same scale as the scene depth buffer.
     vec4 vrClip = physicalToClip * vec4(surfaceWorld, 1.0);
-    gl_FragDepth = (vrClip.z / vrClip.w) * 0.5 + 0.5;
+
+    // Guard against degenerate projections (object behind or at camera).
+    if (vrClip.w <= 0.0) { discard; }
+
+    // A small negative bias shifts the real-world depth slightly toward the
+    // camera so that virtual geometry barely behind a real surface reliably
+    // passes the GL_LEQUAL test below.  1e-4 in NDC corresponds to a
+    // sub-centimetre tolerance at typical XR working distances and is
+    // imperceptible visually.
+    gl_FragDepth = (vrClip.z / vrClip.w) * 0.5 + 0.5 - 1e-4;
 
     // With glBlendFuncSeparate(..., GL_ZERO, GL_ONE_MINUS_SRC_ALPHA) on alpha:
     //   result.a = dst.a * (1 - src.a) = dst.a * occludedOpacity
@@ -901,7 +937,7 @@ void vtkOpenXREnvironmentDepthOcclusionPrePass::BuildOcclusionPostPassProgram()
 //------------------------------------------------------------------------------
 void vtkOpenXREnvironmentDepthOcclusionPrePass::ApplyOcclusionPostPass(uint32_t eye,
   vtkCamera* camera, uint32_t envDepthGLTexture, const XrEnvironmentDepthImageViewMETA views[2],
-  float occludedOpacity, float physicalScale)
+  float occludedOpacity, float physicalScale, float sigmaTexels)
 {
   if (!camera || occludedOpacity >= 1.0f)
   {
@@ -1026,7 +1062,10 @@ void vtkOpenXREnvironmentDepthOcclusionPrePass::ApplyOcclusionPostPass(uint32_t 
   // ------------------------------------------------------------------
   glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE); // alpha only
   glEnable(GL_DEPTH_TEST);
-  glDepthFunc(GL_LESS);
+  // GL_LEQUAL (rather than GL_LESS) handles the case where the real-world
+  // surface sits at exactly the same NDC depth as the virtual geometry due
+  // to the 1e-4 bias applied in the shader.
+  glDepthFunc(GL_LEQUAL);
   glDepthMask(GL_FALSE);
   glEnable(GL_BLEND);
   glBlendFuncSeparate(GL_ZERO, GL_ONE, GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
@@ -1040,6 +1079,16 @@ void vtkOpenXREnvironmentDepthOcclusionPrePass::ApplyOcclusionPostPass(uint32_t 
   glBindTexture(GL_TEXTURE_2D_ARRAY, static_cast<GLuint>(envDepthGLTexture));
   glUniform1i(glGetUniformLocation(this->OcclusionPostPassProgram, "envDepthTex"), 0);
 
+  // The OpenXR runtime typically creates the env-depth texture with GL_NEAREST
+  // filtering.  Force GL_LINEAR so depth values interpolate bi-linearly across
+  // texel boundaries, producing a smoothly-varying depth threshold at real-world
+  // object edges rather than a staircase-aliased boundary.
+  GLint origEnvDepthMinFilter, origEnvDepthMagFilter;
+  glGetTexParameteriv(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, &origEnvDepthMinFilter);
+  glGetTexParameteriv(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, &origEnvDepthMagFilter);
+  glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+
   auto loc = [&](const char* n) {
     return glGetUniformLocation(this->OcclusionPostPassProgram, n);
   };
@@ -1051,6 +1100,7 @@ void vtkOpenXREnvironmentDepthOcclusionPrePass::ApplyOcclusionPostPass(uint32_t 
   glUniform4fv(      loc("envDepthFov"),          1, envDepthFov);
   glUniform1i(       loc("eye"),                  static_cast<GLint>(eye));
   glUniform1f(       loc("occludedOpacity"),      occludedOpacity);
+  glUniform1f(       loc("sigmaTexels"),          sigmaTexels);
 
   glBindVertexArray(static_cast<GLuint>(this->VAO));
   glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -1076,6 +1126,9 @@ void vtkOpenXREnvironmentDepthOcclusionPrePass::ApplyOcclusionPostPass(uint32_t 
       static_cast<GLenum>(blendSrcA), static_cast<GLenum>(blendDstA));
   }
   glUseProgram(static_cast<GLuint>(prevProgram));
+  // Restore env-depth texture filter settings before unbinding.
+  glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, origEnvDepthMinFilter);
+  glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, origEnvDepthMagFilter);
   glBindTexture(GL_TEXTURE_2D_ARRAY, static_cast<GLuint>(prevTexBinding));
   glActiveTexture(static_cast<GLenum>(prevActiveTexUnit));
 }
