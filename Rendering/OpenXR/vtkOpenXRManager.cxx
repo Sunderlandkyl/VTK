@@ -1884,7 +1884,13 @@ bool vtkOpenXRManager::UpdateActionData(Action_t& action_t, const int hand)
         return false;
       }
 
-      if (action_t.States[hand]._pose.isActive)
+      // Always locate the space to get fresh locationFlags, regardless of isActive.
+      // When isActive is false the pose may be unreliable, but the locationFlags
+      // returned by xrLocateSpace will reflect that (bits will not be set), so
+      // callers that check locationFlags before using the pose are safe.
+      // Gating xrLocateSpace on isActive left locationFlags stale (or zero at
+      // startup), causing valid-pose checks downstream to fail even when the
+      // runtime could still supply a usable pose.
       {
         action_t.PoseLocations[hand].type = XR_TYPE_SPACE_LOCATION;
         action_t.PoseLocations[hand].next = nullptr;

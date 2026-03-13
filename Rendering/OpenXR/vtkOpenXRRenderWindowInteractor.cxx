@@ -265,29 +265,28 @@ void vtkOpenXRRenderWindowInteractor::PollXrActions()
     XrPosef* handPose = this->GetHandPose(hand);
     if (handPose)
     {
-      bool handPoseValid = false;
       ActionData* adHandPose = this->MapActionStruct_Name["handpose"];
       XrSpaceLocationFlags requiredLocationFlags =
         XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
-      if (adHandPose->ActionStruct.PoseLocations[hand].locationFlags & requiredLocationFlags)
-      {
-        handPoseValid = true;
-      }
+      bool handPoseValid =
+        (adHandPose->ActionStruct.PoseLocations[hand].locationFlags & requiredLocationFlags) ==
+        requiredLocationFlags;
+
+      auto edHand = vtkEventDataDevice3D::New();
+      edHand->SetDevice(hand == vtkOpenXRManager::ControllerIndex::Right
+          ? vtkEventDataDevice::RightController
+          : vtkEventDataDevice::LeftController);
+      int pointerIndex = static_cast<int>(edHand->GetDevice());
 
       if (handPoseValid)
       {
+        // Pose is valid: convert to world coordinates and update all state.
         this->ConvertOpenXRPoseToWorldCoordinates(*handPose, pos, wxyz, ppos, wdir);
-        auto edHand = vtkEventDataDevice3D::New();
-        edHand->SetDevice(hand == vtkOpenXRManager::ControllerIndex::Right
-            ? vtkEventDataDevice::RightController
-            : vtkEventDataDevice::LeftController);
         edHand->SetWorldPosition(pos);
         edHand->SetWorldOrientation(wxyz);
         edHand->SetWorldDirection(wdir);
-        eventDatas[hand].TakeReference(edHand);
 
         // We should remove this and use event data directly
-        int pointerIndex = static_cast<int>(edHand->GetDevice());
         this->SetPhysicalEventPosition(ppos[0], ppos[1], ppos[2], pointerIndex);
         this->SetWorldEventPosition(pos[0], pos[1], pos[2], pointerIndex);
         this->SetWorldEventOrientation(wxyz[0], wxyz[1], wxyz[2], wxyz[3], pointerIndex);
@@ -299,6 +298,26 @@ void vtkOpenXRRenderWindowInteractor::PollXrActions()
           vtkOpenXRUtilities::SetMatrixFromXrPose(devicePose, *handPose);
         }
       }
+      else
+      {
+        // Pose is invalid or untracked.  Populate the event data from the
+        // last known-valid world state so that downstream handlers (Dolly3D,
+        // PositionProp, etc.) do not receive garbage coordinates and produce
+        // spurious world movement.  The stored event positions are NOT updated
+        // so they continue to reflect the last valid tracked pose.
+        double* lastPos = this->GetWorldEventPosition(pointerIndex);
+        double* lastOri = this->GetWorldEventOrientation(pointerIndex);
+        if (lastPos)
+        {
+          edHand->SetWorldPosition(lastPos);
+        }
+        if (lastOri)
+        {
+          edHand->SetWorldOrientation(lastOri);
+        }
+      }
+
+      eventDatas[hand].TakeReference(edHand);
     }
   }
 
