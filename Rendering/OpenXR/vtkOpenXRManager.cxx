@@ -1142,7 +1142,7 @@ std::vector<const char*> vtkOpenXRManager::SelectExtensions(vtkOpenXRRenderWindo
     // xrAcquireEnvironmentDepthImageMETA to run every frame (via BeginSession ->
     // StartEnvironmentDepth -> WaitAndBeginFrame -> AcquireEnvironmentDepthImage),
     // which blocks the render loop and produces position flickering.
-    if (window->GetOccludedOpacity() < 1.0f)
+    if (window->GetOccludedOpacity() < 1.0f || window->GetCaptureEnvironmentDepth())
     {
       this->OptionalExtensions.EnvironmentDepthSupported =
         EnableExtensionIfSupported(XR_META_ENVIRONMENT_DEPTH_EXTENSION_NAME);

@@ -262,6 +262,23 @@ public:
   vtkBooleanMacro(ShowEnvDepthDebugVisualization, bool);
   ///@}
 
+  ///@{
+  /**
+   * When true, the XR_META_environment_depth extension is requested at session
+   * creation time even if OccludedOpacity == 1.0 (i.e. depth-occlusion rendering
+   * is not active).  Use this when you need raw environment-depth data for
+   * purposes other than occlusion (e.g. capturing depth into a volume node).
+   *
+   * Must be set before the OpenXR session is initialized.
+   * Has no effect if the runtime does not support XR_META_environment_depth.
+   *
+   * Default value: `false`
+   */
+  vtkSetMacro(CaptureEnvironmentDepth, bool);
+  vtkGetMacro(CaptureEnvironmentDepth, bool);
+  vtkBooleanMacro(CaptureEnvironmentDepth, bool);
+  ///@}
+
   /**
    * Returns true if passthrough (XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND) is
    * actually active after initialization.
@@ -318,6 +335,7 @@ private:
   bool UsePassthrough = false;
   float OccludedOpacity = 1.0f;
   bool ShowEnvDepthDebugVisualization = false;
+  bool CaptureEnvironmentDepth = false;
 
 #ifdef XR_META_environment_depth
   // Depth occlusion pre-pass: writes real-world depths to the depth buffer
