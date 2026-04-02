@@ -179,12 +179,9 @@ uniform mat4 vrViewInverse;           // VR eye → world (eye pose in world)
 uniform mat4 envDepthViewInverse;     // env-depth camera pose in world (col3 = cam pos)
 uniform mat4 envDepthView;            // world → env-depth camera space
 
-// Env-depth FOV tangent angles (radians): left, right, down, up
-//   angleLeft  is NEGATIVE (left of centre)
-//   angleRight is POSITIVE
-//   angleDown  is NEGATIVE
-//   angleUp    is POSITIVE
-uniform vec4 envDepthFov;
+// Precomputed tangents of the env-depth FOV angles: tan(left), tan(right), tan(down), tan(up).
+// left/down are negative; right/up are positive.
+uniform vec4 envDepthTan;
 
 uniform int eye;                      // 0 = left, 1 = right
 
@@ -227,10 +224,10 @@ void main()
     // Divide by -edDir.z (positive for forward rays) to get the tangent of
     // the angle from the optical axis.
     // -----------------------------------------------------------------------
-    float tanLeft  = tan(envDepthFov.x);
-    float tanRight = tan(envDepthFov.y);
-    float tanDown  = tan(envDepthFov.z);
-    float tanUp    = tan(envDepthFov.w);
+    float tanLeft  = envDepthTan.x;
+    float tanRight = envDepthTan.y;
+    float tanDown  = envDepthTan.z;
+    float tanUp    = envDepthTan.w;
 
     float u = (edDir.x / (-edDir.z) - tanLeft)  / (tanRight - tanLeft);
     float v = (edDir.y / (-edDir.z) - tanDown)  / (tanUp    - tanDown);
@@ -264,6 +261,7 @@ void main()
     // 7. Re-project world-space point into VR clip space → write depth
     // -----------------------------------------------------------------------
     vec4 vrClip = vrProj * (vrView * vec4(surfaceWorld, 1.0));
+    if (vrClip.w <= 0.0) { gl_FragDepth = 1.0; return; }
     gl_FragDepth = (vrClip.z / vrClip.w) * 0.5 + 0.5;
 }
 )glsl";
@@ -287,9 +285,9 @@ uniform mat4 vrView;
 uniform mat4 vrViewInverse;
 uniform mat4 envDepthViewInverse;
 uniform mat4 envDepthView;
-uniform vec4 envDepthFov;
+uniform vec4 envDepthTan;   // precomputed tan() of FOV angles: left, right, down, up
 uniform int  eye;
-uniform float depthScale;   // metres at which the colour reaches full blue (default 1.0)
+uniform float depthScale;   // metres at which the colour reaches full blue (default 5.0)
 
 in  vec2 vTexCoord;
 out vec4 fragColor;
@@ -322,10 +320,10 @@ void main()
     }
 
     // 4. Tangent-based UV
-    float tanLeft  = tan(envDepthFov.x);
-    float tanRight = tan(envDepthFov.y);
-    float tanDown  = tan(envDepthFov.z);
-    float tanUp    = tan(envDepthFov.w);
+    float tanLeft  = envDepthTan.x;
+    float tanRight = envDepthTan.y;
+    float tanDown  = envDepthTan.z;
+    float tanUp    = envDepthTan.w;
 
     float u = (edDir.x / (-edDir.z) - tanLeft) / (tanRight - tanLeft);
     float v = (edDir.y / (-edDir.z) - tanDown) / (tanUp    - tanDown);
@@ -346,7 +344,8 @@ void main()
     float t = clamp(realDepth / depthScale, 0.0, 1.0);
     vec3 color = hsv2rgb(vec3(t, 1.0, 1.0));
 
-    fragColor = vec4(color, 1.0);
+    // alpha = 0.75: semi-transparent so the underlying scene shows through
+    fragColor = vec4(color, 0.75);
 }
 )glsl";
 
@@ -357,14 +356,17 @@ void main()
 // the real world, and outputs an alpha value that, combined with the caller's
 // blend state, multiplies the existing colour alpha by occludedOpacity.
 //
-// Blend setup expected from caller:
+// Blend setup used by the caller:
 //   glBlendFuncSeparate(GL_ZERO, GL_ONE, GL_ZERO, GL_ONE_MINUS_SRC_ALPHA)
 //   glColorMask(false, false, false, true)  — alpha channel only
 //
-// Effect per fragment that passes the depth test:
+// This fragment outputs src.a = (1 - occludedOpacity).
+// Effect per fragment that passes the depth test (GL_ONE_MINUS_SRC_ALPHA dst factor):
 //   result.a = dst.a * (1 - src.a)
-//            = dst.a * (1 - (1 - occludedOpacity))
 //            = dst.a * occludedOpacity
+//
+// Empty pixels (dst.a = 0) are therefore left at 0; only pixels where the
+// scene rendered visible geometry have their alpha scaled down.
 //
 static const char* s_OcclusionPostPassFragSrc = R"glsl(
 #version 330 core
@@ -379,7 +381,7 @@ uniform mat4 physicalToClip;
 uniform mat4 vrViewInverse;
 uniform mat4 envDepthViewInverse;
 uniform mat4 envDepthView;
-uniform vec4 envDepthFov;
+uniform vec4 envDepthTan;   // precomputed tan() of FOV angles: left, right, down, up
 uniform int  eye;
 // occludedOpacity in [0, 1):
 //   0.0 = completely occlude (result alpha → 0)
@@ -415,10 +417,10 @@ void main()
     }
 
     // 4. Tangent-based UV
-    float tanLeft  = tan(envDepthFov.x);
-    float tanRight = tan(envDepthFov.y);
-    float tanDown  = tan(envDepthFov.z);
-    float tanUp    = tan(envDepthFov.w);
+    float tanLeft  = envDepthTan.x;
+    float tanRight = envDepthTan.y;
+    float tanDown  = envDepthTan.z;
+    float tanUp    = envDepthTan.w;
 
     float u = (edDir.x / (-edDir.z) - tanLeft) / (tanRight - tanLeft);
     float v = (edDir.y / (-edDir.z) - tanDown) / (tanUp    - tanDown);
@@ -470,16 +472,17 @@ void main()
     // Guard against degenerate projections (object behind or at camera).
     if (vrClip.w <= 0.0) { discard; }
 
-    // A small negative bias shifts the real-world depth slightly toward the
-    // camera so that virtual geometry barely behind a real surface reliably
-    // passes the GL_LEQUAL test below.  1e-4 in NDC corresponds to a
-    // sub-centimetre tolerance at typical XR working distances and is
-    // imperceptible visually.
-    gl_FragDepth = (vrClip.z / vrClip.w) * 0.5 + 0.5 - 1e-4;
+    // A small positive bias shifts the real-world depth slightly away from
+    // the camera so that virtual geometry at exactly the same distance as
+    // a real surface is treated as "in front" and left visible.  This
+    // prevents false occlusion at the boundary.  1e-4 in NDC corresponds
+    // to a sub-centimetre tolerance at typical XR working distances.
+    gl_FragDepth = (vrClip.z / vrClip.w) * 0.5 + 0.5 + 1e-4;
 
-    // Depth test passes for occluded pixels; colour mask (alpha only) and disabled
-    // blending write occludedOpacity directly to the alpha channel.
-    fragColor = vec4(0.0, 0.0, 0.0, occludedOpacity);
+    // Depth test passes for occluded pixels.  The caller uses
+    // glBlendFuncSeparate(GL_ZERO, GL_ONE, GL_ZERO, GL_ONE_MINUS_SRC_ALPHA)
+    // so the result alpha = dst.a * (1 - src.a) = dst.a * occludedOpacity.
+    fragColor = vec4(0.0, 0.0, 0.0, 1.0 - occludedOpacity);
 }
 )glsl";
 
@@ -622,13 +625,13 @@ void vtkOpenXREnvironmentDepthOcclusionPrePass::Apply(uint32_t eye, vtkCamera* c
   float envDepthViewMat[16]; // world → env-depth camera space
   InvertRigidBody(envDepthViewInverse, envDepthViewMat);
 
-  // FOV tangent angles.
+  // Precomputed FOV tangents (avoids per-fragment tan() in the shader).
   const XrFovf& fov = view.fov;
-  float envDepthFov[4] = {
-    fov.angleLeft,  // x  (negative)
-    fov.angleRight, // y  (positive)
-    fov.angleDown,  // z  (negative)
-    fov.angleUp,    // w  (positive)
+  float envDepthTan[4] = {
+    std::tan(fov.angleLeft),  // x  (negative)
+    std::tan(fov.angleRight), // y  (positive)
+    std::tan(fov.angleDown),  // z  (negative)
+    std::tan(fov.angleUp),    // w  (positive)
   };
 
   // ------------------------------------------------------------------
@@ -680,7 +683,7 @@ void vtkOpenXREnvironmentDepthOcclusionPrePass::Apply(uint32_t eye, vtkCamera* c
     envDepthViewInverse);
   glUniformMatrix4fv(
     glGetUniformLocation(this->Program, "envDepthView"), 1, GL_FALSE, envDepthViewMat);
-  glUniform4fv(glGetUniformLocation(this->Program, "envDepthFov"), 1, envDepthFov);
+  glUniform4fv(glGetUniformLocation(this->Program, "envDepthTan"), 1, envDepthTan);
   glUniform1i(glGetUniformLocation(this->Program, "eye"), static_cast<GLint>(eye));
 
   glBindVertexArray(static_cast<GLuint>(this->VAO));
@@ -811,7 +814,8 @@ void vtkOpenXREnvironmentDepthOcclusionPrePass::DebugVisualize(uint32_t eye, vtk
   InvertRigidBody(envDepthViewInverse, envDepthViewMat);
 
   const XrFovf& fov = view.fov;
-  float envDepthFov[4] = { fov.angleLeft, fov.angleRight, fov.angleDown, fov.angleUp };
+  float envDepthTan[4] = { std::tan(fov.angleLeft), std::tan(fov.angleRight),
+    std::tan(fov.angleDown), std::tan(fov.angleUp) };
 
   // ------------------------------------------------------------------
   // Save GL state.
@@ -822,9 +826,11 @@ void vtkOpenXREnvironmentDepthOcclusionPrePass::DebugVisualize(uint32_t eye, vtk
   glGetBooleanv(GL_DEPTH_WRITEMASK, &depthMask);
   GLboolean depthTestEnabled = glIsEnabled(GL_DEPTH_TEST);
   GLboolean blendEnabled = glIsEnabled(GL_BLEND);
-  GLint blendSrc, blendDst;
-  glGetIntegerv(GL_BLEND_SRC_ALPHA, &blendSrc);
-  glGetIntegerv(GL_BLEND_DST_ALPHA, &blendDst);
+  GLint blendSrcRGB, blendDstRGB, blendSrcAlpha, blendDstAlpha;
+  glGetIntegerv(GL_BLEND_SRC_RGB, &blendSrcRGB);
+  glGetIntegerv(GL_BLEND_DST_RGB, &blendDstRGB);
+  glGetIntegerv(GL_BLEND_SRC_ALPHA, &blendSrcAlpha);
+  glGetIntegerv(GL_BLEND_DST_ALPHA, &blendDstAlpha);
   GLint prevProgram;
   glGetIntegerv(GL_CURRENT_PROGRAM, &prevProgram);
   GLint prevActiveTexUnit;
@@ -863,9 +869,9 @@ void vtkOpenXREnvironmentDepthOcclusionPrePass::DebugVisualize(uint32_t eye, vtk
     envDepthViewInverse);
   glUniformMatrix4fv(
     glGetUniformLocation(this->DebugProgram, "envDepthView"), 1, GL_FALSE, envDepthViewMat);
-  glUniform4fv(glGetUniformLocation(this->DebugProgram, "envDepthFov"), 1, envDepthFov);
+  glUniform4fv(glGetUniformLocation(this->DebugProgram, "envDepthTan"), 1, envDepthTan);
   glUniform1i(glGetUniformLocation(this->DebugProgram, "eye"), static_cast<GLint>(eye));
-  glUniform1f(glGetUniformLocation(this->DebugProgram, "depthScale"), 1.0f);
+  glUniform1f(glGetUniformLocation(this->DebugProgram, "depthScale"), 5.0f);
 
   glBindVertexArray(static_cast<GLuint>(this->VAO));
   glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -880,13 +886,11 @@ void vtkOpenXREnvironmentDepthOcclusionPrePass::DebugVisualize(uint32_t eye, vtk
   {
     glEnable(GL_DEPTH_TEST);
   }
+  glBlendFuncSeparate(static_cast<GLenum>(blendSrcRGB), static_cast<GLenum>(blendDstRGB),
+    static_cast<GLenum>(blendSrcAlpha), static_cast<GLenum>(blendDstAlpha));
   if (!blendEnabled)
   {
     glDisable(GL_BLEND);
-  }
-  else
-  {
-    glBlendFunc(static_cast<GLenum>(blendSrc), static_cast<GLenum>(blendDst));
   }
   glUseProgram(static_cast<GLuint>(prevProgram));
   glBindTexture(GL_TEXTURE_2D_ARRAY, static_cast<GLuint>(prevTexBinding));
@@ -1024,7 +1028,8 @@ void vtkOpenXREnvironmentDepthOcclusionPrePass::ApplyOcclusionPostPass(uint32_t 
   InvertRigidBody(envDepthViewInverse, envDepthViewMat);
 
   const XrFovf& fov = view.fov;
-  float envDepthFov[4] = { fov.angleLeft, fov.angleRight, fov.angleDown, fov.angleUp };
+  float envDepthTan[4] = { std::tan(fov.angleLeft), std::tan(fov.angleRight),
+    std::tan(fov.angleDown), std::tan(fov.angleUp) };
 
   // ------------------------------------------------------------------
   // Save GL state.
@@ -1037,6 +1042,11 @@ void vtkOpenXREnvironmentDepthOcclusionPrePass::ApplyOcclusionPostPass(uint32_t 
   GLint depthFunc;
   glGetIntegerv(GL_DEPTH_FUNC, &depthFunc);
   GLboolean blendEnabled = glIsEnabled(GL_BLEND);
+  GLint blendSrcRGB, blendDstRGB, blendSrcAlpha, blendDstAlpha;
+  glGetIntegerv(GL_BLEND_SRC_RGB, &blendSrcRGB);
+  glGetIntegerv(GL_BLEND_DST_RGB, &blendDstRGB);
+  glGetIntegerv(GL_BLEND_SRC_ALPHA, &blendSrcAlpha);
+  glGetIntegerv(GL_BLEND_DST_ALPHA, &blendDstAlpha);
   GLint prevProgram;
   glGetIntegerv(GL_CURRENT_PROGRAM, &prevProgram);
   GLint prevActiveTexUnit;
@@ -1053,8 +1063,8 @@ void vtkOpenXREnvironmentDepthOcclusionPrePass::ApplyOcclusionPostPass(uint32_t 
   //                           (virtual geometry is BEHIND the real world)
   //   - Depth mask false: do not overwrite the scene's depth values
   //   - Color mask alpha-only: only the alpha channel is modified
-  //   - Blending disabled: occludedOpacity is written directly to alpha;
-  //     no dependence on the existing framebuffer alpha.
+  //   - Multiplicative alpha blend: result.a = dst.a * occludedOpacity
+  //     (empty pixels with dst.a=0 are unaffected; see shader comment)
   // ------------------------------------------------------------------
   glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE); // alpha only
   glEnable(GL_DEPTH_TEST);
@@ -1063,7 +1073,13 @@ void vtkOpenXREnvironmentDepthOcclusionPrePass::ApplyOcclusionPostPass(uint32_t 
   // to the 1e-4 bias applied in the shader.
   glDepthFunc(GL_LEQUAL);
   glDepthMask(GL_FALSE);
-  glDisable(GL_BLEND);
+  // Multiplicative alpha blend: result.a = dst.a * (1 - src.a).
+  // With the shader outputting src.a = (1 - occludedOpacity) this gives
+  //   result.a = dst.a * occludedOpacity
+  // so only pixels that actually have rendered geometry (dst.a > 0) are
+  // affected; empty/background pixels remain fully transparent.
+  glEnable(GL_BLEND);
+  glBlendFuncSeparate(GL_ZERO, GL_ONE, GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
 
   // ------------------------------------------------------------------
   // Draw.
@@ -1092,7 +1108,7 @@ void vtkOpenXREnvironmentDepthOcclusionPrePass::ApplyOcclusionPostPass(uint32_t 
   glUniformMatrix4fv(loc("vrViewInverse"),       1, GL_FALSE, vrViewInverse);
   glUniformMatrix4fv(loc("envDepthViewInverse"),  1, GL_FALSE, envDepthViewInverse);
   glUniformMatrix4fv(loc("envDepthView"),         1, GL_FALSE, envDepthViewMat);
-  glUniform4fv(      loc("envDepthFov"),          1, envDepthFov);
+  glUniform4fv(      loc("envDepthTan"),           1, envDepthTan);
   glUniform1i(       loc("eye"),                  static_cast<GLint>(eye));
   glUniform1f(       loc("occludedOpacity"),      occludedOpacity);
   glUniform1f(       loc("sigmaTexels"),          sigmaTexels);
@@ -1111,9 +1127,11 @@ void vtkOpenXREnvironmentDepthOcclusionPrePass::ApplyOcclusionPostPass(uint32_t 
   {
     glDisable(GL_DEPTH_TEST);
   }
-  if (blendEnabled)
+  glBlendFuncSeparate(static_cast<GLenum>(blendSrcRGB), static_cast<GLenum>(blendDstRGB),
+    static_cast<GLenum>(blendSrcAlpha), static_cast<GLenum>(blendDstAlpha));
+  if (!blendEnabled)
   {
-    glEnable(GL_BLEND);
+    glDisable(GL_BLEND);
   }
   glUseProgram(static_cast<GLuint>(prevProgram));
   // Restore env-depth texture filter settings before unbinding.

@@ -744,6 +744,11 @@ protected:
   XrTime PredictedDisplayTime;
 
   bool SessionRunning = false;
+  // Set to true by WaitAndBeginFrame() and reset by EndFrame().
+  // Prevents double-calling xrWaitFrame/xrBeginFrame when
+  // WaitAndBeginFrame() is invoked before PollXrActions() (to get
+  // correct PredictedDisplayTime) and then again inside Render().
+  bool FrameBegan = false;
   // Following each WaitAndBeginFrame operation, the OpenXR runtime may indicate
   // whether the current frame should be rendered using the `XrFrameState.shouldRender`
   // property. We store this information to optimize rendering and prevent unnecessary

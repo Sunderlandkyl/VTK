@@ -59,6 +59,16 @@ void vtkOpenXRRenderWindowInteractor::DoOneEvent(
     return;
   }
 
+  // Begin the frame before polling actions so that PredictedDisplayTime is
+  // up-to-date when xrLocateSpace is called for hand poses, and so that
+  // xrSyncActions runs inside the xrBeginFrame/xrEndFrame bracket as the
+  // OpenXR specification recommends.  WaitAndBeginFrame is idempotent — the
+  // second call from inside vtkOpenXRRenderWindow::Render() will be a no-op.
+  if (!vtkOpenXRManager::GetInstance().WaitAndBeginFrame())
+  {
+    return;
+  }
+
   this->PollXrActions();
 
   if (this->RecognizeGestures)
@@ -269,8 +279,9 @@ void vtkOpenXRRenderWindowInteractor::PollXrActions()
       XrSpaceLocationFlags requiredLocationFlags =
         XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
       bool handPoseValid =
-        (adHandPose->ActionStruct.PoseLocations[hand].locationFlags & requiredLocationFlags) ==
-        requiredLocationFlags;
+        (adHandPose->ActionStruct.PoseLocations[hand].locationFlags & requiredLocationFlags) !=
+        0x0;
+        handPoseValid = true;
 
       auto edHand = vtkEventDataDevice3D::New();
       edHand->SetDevice(hand == vtkOpenXRManager::ControllerIndex::Right

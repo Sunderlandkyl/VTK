@@ -544,6 +544,14 @@ bool vtkOpenXRManager::BeginSession()
 //------------------------------------------------------------------------------
 bool vtkOpenXRManager::WaitAndBeginFrame()
 {
+  // If a frame has already been started (e.g. by DoOneEvent before
+  // PollXrActions), skip the xrWaitFrame/xrBeginFrame calls — they
+  // must only happen once per frame.
+  if (this->FrameBegan)
+  {
+    return true;
+  }
+
   // Proactively reset the flag to avoid any attempted rendering in case
   // the function exits prematurely.
   this->ShouldRenderCurrentFrame = false;
@@ -640,6 +648,7 @@ bool vtkOpenXRManager::WaitAndBeginFrame()
 #endif
   }
 
+  this->FrameBegan = true;
   return true;
 }
 
@@ -822,7 +831,10 @@ bool vtkOpenXRManager::EndFrame()
     // is set to blend content with the environment.
     // For FB passthrough we also need the alpha bit so that transparent pixels in the rendered
     // frame reveal the passthrough camera feed from the underlying passthrough layer.
-    layer.layerFlags = (this->OptionalExtensions.RemotingSupported || this->FBPassthroughActive)
+    // Environment-depth occlusion also writes alpha to hide occluded geometry, so the flag
+    // must be set whenever the occlusion post-pass is active.
+    layer.layerFlags = (this->OptionalExtensions.RemotingSupported || this->FBPassthroughActive ||
+                         this->EnvDepthActive)
       ? XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT
       : 0;
     layer.space = this->ReferenceSpace;
@@ -844,6 +856,7 @@ bool vtkOpenXRManager::EndFrame()
   frameEndInfo.layers = layers.data();
   xrEndFrame(this->Session, &frameEndInfo);
 
+  this->FrameBegan = false;
   return true;
 }
 
