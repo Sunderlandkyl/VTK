@@ -447,6 +447,8 @@ bool vtkOpenXRManager::AcquireEnvironmentDepthImage()
   this->EnvDepthTextureId = this->EnvDepthTextureIds[depthImage.swapchainIndex];
   this->EnvDepthViews[0] = depthImage.views[0];
   this->EnvDepthViews[1] = depthImage.views[1];
+  this->EnvDepthNearZ = depthImage.nearZ;
+  this->EnvDepthFarZ = depthImage.farZ;
   return true;
 #else
   return false;
@@ -684,6 +686,8 @@ bool vtkOpenXRManager::LoadControllerModels()
     extensions.xrLoadControllerModelMSFT(this->Session, controllerModelKeyState.modelKey,
       bufferCapacityInput, &bufferCountOutput, buffer),
     "Failed to get controller model!");
+
+  delete[] buffer;
 
   return true;
 }

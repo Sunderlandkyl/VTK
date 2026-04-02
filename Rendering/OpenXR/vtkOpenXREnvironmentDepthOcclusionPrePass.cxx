@@ -477,9 +477,9 @@ void main()
     // imperceptible visually.
     gl_FragDepth = (vrClip.z / vrClip.w) * 0.5 + 0.5 - 1e-4;
 
-    // With glBlendFuncSeparate(..., GL_ZERO, GL_ONE_MINUS_SRC_ALPHA) on alpha:
-    //   result.a = dst.a * (1 - src.a) = dst.a * occludedOpacity
-    fragColor = vec4(0.0, 0.0, 0.0, 1.0 - occludedOpacity);
+    // Depth test passes for occluded pixels; colour mask (alpha only) and disabled
+    // blending write occludedOpacity directly to the alpha channel.
+    fragColor = vec4(0.0, 0.0, 0.0, occludedOpacity);
 }
 )glsl";
 
@@ -1037,11 +1037,6 @@ void vtkOpenXREnvironmentDepthOcclusionPrePass::ApplyOcclusionPostPass(uint32_t 
   GLint depthFunc;
   glGetIntegerv(GL_DEPTH_FUNC, &depthFunc);
   GLboolean blendEnabled = glIsEnabled(GL_BLEND);
-  GLint blendSrcRgb, blendDstRgb, blendSrcA, blendDstA;
-  glGetIntegerv(GL_BLEND_SRC_RGB, &blendSrcRgb);
-  glGetIntegerv(GL_BLEND_DST_RGB, &blendDstRgb);
-  glGetIntegerv(GL_BLEND_SRC_ALPHA, &blendSrcA);
-  glGetIntegerv(GL_BLEND_DST_ALPHA, &blendDstA);
   GLint prevProgram;
   glGetIntegerv(GL_CURRENT_PROGRAM, &prevProgram);
   GLint prevActiveTexUnit;
@@ -1054,11 +1049,12 @@ void vtkOpenXREnvironmentDepthOcclusionPrePass::ApplyOcclusionPostPass(uint32_t 
 
   // ------------------------------------------------------------------
   // Configure GL.
-  //   - GL_LESS depth test: passes when realWorldDepth < sceneDepth
-  //                         (virtual geometry is BEHIND the real world)
+  //   - GL_LEQUAL depth test: passes when realWorldDepth <= sceneDepth
+  //                           (virtual geometry is BEHIND the real world)
   //   - Depth mask false: do not overwrite the scene's depth values
   //   - Color mask alpha-only: only the alpha channel is modified
-  //   - Blend: result.a = dst.a * (1 - src.a) = dst.a * occludedOpacity
+  //   - Blending disabled: occludedOpacity is written directly to alpha;
+  //     no dependence on the existing framebuffer alpha.
   // ------------------------------------------------------------------
   glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE); // alpha only
   glEnable(GL_DEPTH_TEST);
@@ -1067,8 +1063,7 @@ void vtkOpenXREnvironmentDepthOcclusionPrePass::ApplyOcclusionPostPass(uint32_t 
   // to the 1e-4 bias applied in the shader.
   glDepthFunc(GL_LEQUAL);
   glDepthMask(GL_FALSE);
-  glEnable(GL_BLEND);
-  glBlendFuncSeparate(GL_ZERO, GL_ONE, GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
+  glDisable(GL_BLEND);
 
   // ------------------------------------------------------------------
   // Draw.
@@ -1116,14 +1111,9 @@ void vtkOpenXREnvironmentDepthOcclusionPrePass::ApplyOcclusionPostPass(uint32_t 
   {
     glDisable(GL_DEPTH_TEST);
   }
-  if (!blendEnabled)
+  if (blendEnabled)
   {
-    glDisable(GL_BLEND);
-  }
-  else
-  {
-    glBlendFuncSeparate(static_cast<GLenum>(blendSrcRgb), static_cast<GLenum>(blendDstRgb),
-      static_cast<GLenum>(blendSrcA), static_cast<GLenum>(blendDstA));
+    glEnable(GL_BLEND);
   }
   glUseProgram(static_cast<GLuint>(prevProgram));
   // Restore env-depth texture filter settings before unbinding.

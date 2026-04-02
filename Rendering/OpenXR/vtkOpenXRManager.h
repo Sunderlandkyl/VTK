@@ -255,6 +255,8 @@ public:
 #ifdef XR_META_environment_depth
   uint32_t GetEnvDepthTextureId() const { return this->EnvDepthTextureId; }
   const XrEnvironmentDepthImageViewMETA* GetEnvDepthViews() const { return this->EnvDepthViews; }
+  vtkGetMacro(EnvDepthNearZ, float);
+  vtkGetMacro(EnvDepthFarZ, float);
 #endif
 
   ///@{
@@ -780,6 +782,8 @@ protected:
   std::vector<uint32_t> EnvDepthTextureIds; // GL texture IDs, one per swapchain image
   XrEnvironmentDepthImageViewMETA EnvDepthViews[2];
   uint32_t EnvDepthTextureId{ 0 };
+  float EnvDepthNearZ{ 0.0 };
+  float EnvDepthFarZ{ 0.0 };
 #endif
   bool EnvDepthActive{ false };
 

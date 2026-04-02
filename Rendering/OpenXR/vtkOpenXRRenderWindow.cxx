@@ -309,14 +309,26 @@ void vtkOpenXRRenderWindow::Finalize()
     return;
   }
 
+  // Release VTK-owned OpenGL resources while the GL context is still valid.
+  // This must happen before HelperWindow->Finalize() destroys the context.
+  this->MakeCurrent();
+  this->ReleaseGraphicsResources(this);
+#ifdef XR_META_environment_depth
+  // Destroy the occlusion pre-pass GL programs/VAOs while the context is current.
+  this->EnvDepthPrePass.reset();
+#endif
+
+  // Destroy the GL context before XR teardown. The Meta OpenXR runtime's
+  // XR_FB_passthrough layer deadlocks during xrDestroyInstance when a GL
+  // context is still current. Destroying the context first causes the
+  // runtime to skip its internal GL cleanup (the driver reclaims those
+  // resources anyway) and avoids the hang.
   if (this->HelperWindow && this->HelperWindow->GetGenericContext())
   {
     this->HelperWindow->Finalize();
   }
 
   vtkOpenXRManager::GetInstance().Finalize();
-
-  this->ReleaseGraphicsResources(this);
 
   this->VRInitialized = false;
 }
