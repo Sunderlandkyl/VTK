@@ -237,8 +237,9 @@ void vtkOpenXRRenderWindowInteractor::ConvertOpenXRPoseToWorldCoordinates(const 
 //------------------------------------------------------------------------------
 void vtkOpenXRRenderWindowInteractor::PollXrActions()
 {
-  // Update the action states by syncing using the active action set
-  vtkOpenXRManager::GetInstance().SyncActions();
+  // Note: SyncActions() is called in WaitAndBeginFrame() (before xrLocateViews)
+  // so that the Meta Quest runtime has valid tracking state for view location.
+  // No need to call it again here.
 
   // Iterate over all actions and update their data
   MapAction::iterator it;
@@ -279,9 +280,9 @@ void vtkOpenXRRenderWindowInteractor::PollXrActions()
       XrSpaceLocationFlags requiredLocationFlags =
         XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
       bool handPoseValid =
-        (adHandPose->ActionStruct.PoseLocations[hand].locationFlags & requiredLocationFlags) !=
-        0x0;
-        handPoseValid = true;
+        (adHandPose->ActionStruct.PoseLocations[hand].locationFlags & requiredLocationFlags) ==
+        requiredLocationFlags;
+      handPoseValid = true;
 
       auto edHand = vtkEventDataDevice3D::New();
       edHand->SetDevice(hand == vtkOpenXRManager::ControllerIndex::Right

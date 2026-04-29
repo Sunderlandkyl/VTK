@@ -582,6 +582,11 @@ bool vtkOpenXRManager::WaitAndBeginFrame()
   // Store the value of frame predicted display time that is used in EndFrame
   this->PredictedDisplayTime = frameState.predictedDisplayTime;
 
+  // Sync actions before locating views.  The Meta Quest runtime requires
+  // xrSyncActions to have been called before xrLocateViews will return valid
+  // XR_VIEW_STATE_POSITION_VALID_BIT / XR_VIEW_STATE_ORIENTATION_VALID_BIT flags.
+  this->SyncActions();
+
   if (this->ShouldRenderCurrentFrame)
   {
     // Locate the views : this will update view pose and projection fov for each view
