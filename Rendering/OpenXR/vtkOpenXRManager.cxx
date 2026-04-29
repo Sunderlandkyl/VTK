@@ -1761,25 +1761,39 @@ bool vtkOpenXRManager::CreateOneAction(
     return false;
   }
 
-  // If this is a pose action, we need to create an action space
-  // In order to use LocateSpace
-  if (actionT.ActionType == XR_ACTION_TYPE_POSE_INPUT)
+  // Pose action spaces are intentionally NOT created here.  The Meta Quest
+  // runtime requires xrAttachSessionActionSets to have been called before
+  // xrCreateActionSpace; otherwise xrLocateSpace returns locationFlags=0
+  // forever even though the underlying action becomes active and the
+  // interaction profile binds correctly.  The interactor is responsible for
+  // calling CreateActionPoseSpaces() on every pose action AFTER
+  // AttachSessionActionSets().
+
+  return true;
+}
+
+//------------------------------------------------------------------------------
+bool vtkOpenXRManager::CreateActionPoseSpaces(Action_t& actionT)
+{
+  if (actionT.ActionType != XR_ACTION_TYPE_POSE_INPUT)
   {
-    // One action space per pointer pose and store it in subaction space
-    for (uint32_t hand :
-      { vtkOpenXRManager::ControllerIndex::Left, vtkOpenXRManager::ControllerIndex::Right })
+    return true;
+  }
+  VTK_CHECK_NULL_XRHANDLE(this->Session, "vtkOpenXRManager::CreateActionPoseSpaces, Session");
+  VTK_CHECK_NULL_XRHANDLE(actionT.Action, "vtkOpenXRManager::CreateActionPoseSpaces, Action");
+
+  for (uint32_t hand :
+    { vtkOpenXRManager::ControllerIndex::Left, vtkOpenXRManager::ControllerIndex::Right })
+  {
+    if (!this->CreateOneActionSpace(actionT.Action, this->SubactionPaths[hand],
+          vtkOpenXRUtilities::GetIdentityPose(), actionT.PoseSpaces[hand]))
     {
-      if (!this->CreateOneActionSpace(actionT.Action, this->SubactionPaths[hand],
-            vtkOpenXRUtilities::GetIdentityPose(), actionT.PoseSpaces[hand]))
-      {
-        vtkErrorWithObjectMacro(nullptr,
-          << "Failed to create pose action space for "
-          << (hand == vtkOpenXRManager::ControllerIndex::Left ? "left" : "right") << " hand");
-        return false;
-      };
+      vtkErrorWithObjectMacro(nullptr,
+        << "Failed to create pose action space for "
+        << (hand == vtkOpenXRManager::ControllerIndex::Left ? "left" : "right") << " hand");
+      return false;
     }
   }
-
   return true;
 }
 

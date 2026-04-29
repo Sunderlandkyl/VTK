@@ -385,9 +385,24 @@ public:
    * Creates one action with name \p name and localizedName \p localizedName
    * and store the action handle inside \p actionT using the selected
    * active action set.
+   *
+   * For pose actions the per-hand XrSpace must be created separately via
+   * CreateActionPoseSpaces() AFTER AttachSessionActionSets() has been called.
+   * Some runtimes (Meta Quest) return a non-trackable space if xrCreateActionSpace
+   * is invoked before the parent action set has been attached to the session.
    */
   bool CreateOneAction(
     Action_t& actionT, const std::string& name, const std::string& localizedName);
+  ///@}
+
+  ///@{
+  /**
+   * Create the per-hand XrSpace for a pose action. Must be called AFTER
+   * AttachSessionActionSets(); calling it earlier yields spaces that
+   * xrLocateSpace will report as not located on Meta Quest. No-op for
+   * non-pose actions.
+   */
+  bool CreateActionPoseSpaces(Action_t& actionT);
   ///@}
 
   ///@{

@@ -338,9 +338,9 @@ void vtkOpenXRRenderWindow::Render()
 {
   vtkOpenXRManager& xrManager = vtkOpenXRManager::GetInstance();
 
-    if (!xrManager.WaitAndBeginFrame())
-    {
-      return;
+  if (!xrManager.WaitAndBeginFrame())
+  {
+    return;
   }
 
   if (this->Internal->SceneObserver)
@@ -368,7 +368,7 @@ void vtkOpenXRRenderWindow::UpdateHMDMatrixPose()
 
   // use left eye as stand in for HMD right now
   // todo add event for head pose
-  
+
   const XrPosef* xrPose = vtkOpenXRManager::GetInstance().GetViewPose(LEFT_EYE);
   if (xrPose == nullptr)
   {

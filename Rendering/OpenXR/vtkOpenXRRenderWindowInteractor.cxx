@@ -282,7 +282,26 @@ void vtkOpenXRRenderWindowInteractor::PollXrActions()
       bool handPoseValid =
         (adHandPose->ActionStruct.PoseLocations[hand].locationFlags & requiredLocationFlags) ==
         requiredLocationFlags;
-      handPoseValid = true;
+
+      // TEMP one-shot trace: prints exactly when handPoseValid changes per hand.
+      // Quiet during steady state.  Remove once confirmed working.
+      {
+        static bool s_lastValid[2] = { false, false };
+        const int idx = (hand == vtkOpenXRManager::ControllerIndex::Right ? 1 : 0);
+        if (handPoseValid != s_lastValid[idx])
+        {
+          vtkWarningMacro(<< "[handpose-diag] hand="
+                          << (idx == 1 ? "R" : "L") << " handPoseValid -> "
+                          << (handPoseValid ? "TRUE" : "FALSE") << " (isActive="
+                          << static_cast<unsigned>(
+                               adHandPose->ActionStruct.States[hand]._pose.isActive)
+                          << ", flags="
+                          << static_cast<unsigned long long>(
+                               adHandPose->ActionStruct.PoseLocations[hand].locationFlags)
+                          << ")");
+          s_lastValid[idx] = handPoseValid;
+        }
+      }
 
       auto edHand = vtkEventDataDevice3D::New();
       edHand->SetDevice(hand == vtkOpenXRManager::ControllerIndex::Right
@@ -609,6 +628,29 @@ void vtkOpenXRRenderWindowInteractor::Initialize()
   {
     this->Initialized = false;
     return;
+  }
+
+  // Pose action spaces must be created AFTER xrAttachSessionActionSets on the
+  // Meta Quest runtime — see vtkOpenXRManager::CreateOneAction for the
+  // motivation.  Walk the action map and create the per-hand XrSpace for every
+  // pose action now that the action set is attached.
+  for (auto& actionEntry : this->MapActionStruct_Name)
+  {
+    ActionData* actionData = actionEntry.second;
+    if (actionData == nullptr)
+    {
+      continue;
+    }
+    if (actionData->ActionStruct.ActionType != XR_ACTION_TYPE_POSE_INPUT)
+    {
+      continue;
+    }
+    if (!vtkOpenXRManager::GetInstance().CreateActionPoseSpaces(actionData->ActionStruct))
+    {
+      vtkErrorMacro(<< "Failed to create pose spaces for action " << actionEntry.first);
+      this->Initialized = false;
+      return;
+    }
   }
 }
 
