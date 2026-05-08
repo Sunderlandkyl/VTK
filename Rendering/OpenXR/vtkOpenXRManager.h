@@ -46,6 +46,22 @@ public:
   }
   ///@}
 
+  struct vtkOpenXRFrameContext
+  {
+    XrFrameState FrameState{ XR_TYPE_FRAME_STATE };
+
+    bool ShouldRender = false;
+
+    XrTime PredictedDisplayTime{ 0 };
+
+    XrViewState ViewState{ XR_TYPE_VIEW_STATE };
+    std::vector<XrView> Views;
+
+    bool PoseValid = false;
+
+    XrFrameEndInfo EndInfo{ XR_TYPE_FRAME_END_INFO };
+  };
+
   enum OutputLevel
   {
     DebugOutput = 0,
@@ -151,7 +167,7 @@ public:
     {
       return nullptr;
     }
-    return &(this->RenderResources->Views[eye].pose);
+    return &(this->CurrentFrame.Views[eye].pose);
   }
   ///@}
 
@@ -167,7 +183,7 @@ public:
     {
       return nullptr;
     }
-    return &(this->RenderResources->Views[eye].fov);
+    return &(this->CurrentFrame.Views[eye].fov);
   }
   ///@}
 
@@ -261,15 +277,6 @@ public:
 
   ///@{
   /**
-   * Return true if the current frame should be rendered.
-   * This value is updated each time we call WaitAndBeginFrame and
-   * EndFrame.
-   */
-  bool GetShouldRenderCurrentFrame() { return this->ShouldRenderCurrentFrame; }
-  ///@}
-
-  ///@{
-  /**
    * Start the OpenXR session.
    * If successful, SessionRunning becomes true.
    */
@@ -305,6 +312,27 @@ public:
    * eye / display
    */
   bool WaitAndBeginFrame();
+  ///@}
+
+  ///@{
+  /**/
+  bool LocateViews();
+  ///@}
+
+  ///@{
+  /**
+   * Accessors for the current frame's state. CurrentFrame is the single source
+   * of truth for per-frame data (timing, view pose/projection, render flag).
+   * It is established by WaitAndBeginFrame() (timing) and LocateViews() (views,
+   * pose validity), and consumed by EndFrame(). Callers outside the frame
+   * loop should treat returned values as a snapshot of the most recent frame.
+   */
+  const vtkOpenXRFrameContext& GetCurrentFrame() const { return this->CurrentFrame; }
+  XrTime GetPredictedDisplayTime() const { return this->CurrentFrame.PredictedDisplayTime; }
+  bool GetShouldRender() const { return this->CurrentFrame.ShouldRender; }
+  bool GetPoseValid() const { return this->CurrentFrame.PoseValid; }
+  const XrViewState& GetViewState() const { return this->CurrentFrame.ViewState; }
+  const std::vector<XrView>& GetViews() const { return this->CurrentFrame.Views; }
   ///@}
 
   ///@{
@@ -530,13 +558,6 @@ public:
   }
   ///@}
 
-  /**
-   * Return runtime predicted display time for next frame.
-   * This may be needed for some OpenXR API calls that requires time information.
-   * This is updated by `WaitAndBeginFrame()`
-   */
-  XrTime GetPredictedDisplayTime() const { return this->PredictedDisplayTime; }
-
 protected:
   vtkOpenXRManager();
   ~vtkOpenXRManager() = default;
@@ -731,9 +752,6 @@ protected:
    */
   struct RenderResources_t
   {
-    XrViewState ViewState{ XR_TYPE_VIEW_STATE };
-    // Each physical Display/Eye is described by a view
-    std::vector<XrView> Views;
     // One configuration view per view : this store
     std::vector<XrViewConfigurationView> ConfigViews;
 
@@ -752,11 +770,10 @@ protected:
   std::vector<XrActionSet> ActionSets;
   XrActionSet* ActiveActionSet = nullptr;
 
-  /**
-   * Store the frame predicted display time in WaitAndBeginFrame
-   * To get the action data at this time and to submit it in EndFrame
-   */
-  XrTime PredictedDisplayTime;
+  // Single source of truth for per-frame state. Established by
+  // WaitAndBeginFrame()/LocateViews(), consumed by EndFrame() and
+  // UpdateActionData(). Public getters expose specific fields.
+  vtkOpenXRFrameContext CurrentFrame;
 
   bool SessionRunning = false;
   // Set to true by WaitAndBeginFrame() and reset by EndFrame().
@@ -764,12 +781,6 @@ protected:
   // WaitAndBeginFrame() is invoked before PollXrActions() (to get
   // correct PredictedDisplayTime) and then again inside Render().
   bool FrameBegan = false;
-  // Following each WaitAndBeginFrame operation, the OpenXR runtime may indicate
-  // whether the current frame should be rendered using the `XrFrameState.shouldRender`
-  // property. We store this information to optimize rendering and prevent unnecessary
-  // render calls. For further details, refer to:
-  // https://registry.khronos.org/OpenXR/specs/1.0/man/html/XrFrameState.html
-  bool ShouldRenderCurrentFrame = false;
   // If true, the function UpdateActionData will store
   // pose velocities for pose actions
   bool StorePoseVelocities = false;

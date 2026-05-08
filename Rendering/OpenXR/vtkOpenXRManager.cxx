@@ -423,7 +423,7 @@ bool vtkOpenXRManager::AcquireEnvironmentDepthImage()
     XR_TYPE_ENVIRONMENT_DEPTH_IMAGE_ACQUIRE_INFO_META
   };
   acquireInfo.space = this->ReferenceSpace;
-  acquireInfo.displayTime = this->PredictedDisplayTime;
+  acquireInfo.displayTime = this->CurrentFrame.PredictedDisplayTime;
 
   XrEnvironmentDepthImageMETA depthImage{ XR_TYPE_ENVIRONMENT_DEPTH_IMAGE_META };
   depthImage.views[0] = { XR_TYPE_ENVIRONMENT_DEPTH_IMAGE_VIEW_META };
@@ -544,31 +544,28 @@ bool vtkOpenXRManager::BeginSession()
 //------------------------------------------------------------------------------
 bool vtkOpenXRManager::WaitAndBeginFrame()
 {
-  // If a frame has already been started (e.g. by DoOneEvent before
-  // PollXrActions), skip the xrWaitFrame/xrBeginFrame calls — they
-  // must only happen once per frame.
+  // If a frame has already been started, skip xrWaitFrame/xrBeginFrame —
+  // they must only happen once per frame.
   if (this->FrameBegan)
   {
     return true;
   }
 
-  // Proactively reset the flag to avoid any attempted rendering in case
-  // the function exits prematurely.
-  this->ShouldRenderCurrentFrame = false;
-
   VTK_CHECK_NULL_XRHANDLE(this->Session, "vtkOpenXRManager::WaitAndBeginFrame, Session");
 
-  // Wait frame
-  XrFrameWaitInfo frameWaitInfo{ XR_TYPE_FRAME_WAIT_INFO };
-  XrFrameState frameState{ XR_TYPE_FRAME_STATE };
+  // Reset per-frame validity flags; FrameState/Views/ViewState are written
+  // below or by LocateViews().
+  this->CurrentFrame.ShouldRender = false;
+  this->CurrentFrame.PoseValid = false;
 
+  XrFrameWaitInfo frameWaitInfo{ XR_TYPE_FRAME_WAIT_INFO };
   if (!this->XrCheckOutput(vtkOpenXRManager::ErrorOutput,
-        xrWaitFrame(this->Session, &frameWaitInfo, &frameState), "Failed to wait frame."))
+        xrWaitFrame(this->Session, &frameWaitInfo, &this->CurrentFrame.FrameState),
+        "Failed to wait frame."))
   {
     return false;
   }
 
-  // Begin frame
   XrFrameBeginInfo frameBeginInfo{ XR_TYPE_FRAME_BEGIN_INFO };
   if (!this->XrCheckOutput(vtkOpenXRManager::ErrorOutput,
         xrBeginFrame(this->Session, &frameBeginInfo), "Failed to begin frame."))
@@ -576,87 +573,80 @@ bool vtkOpenXRManager::WaitAndBeginFrame()
     return false;
   }
 
-  // Store the value of shouldRender to avoid a render
-  this->ShouldRenderCurrentFrame = frameState.shouldRender;
-
-  // Store the value of frame predicted display time that is used in EndFrame
-  this->PredictedDisplayTime = frameState.predictedDisplayTime;
-
-  // Sync actions before locating views.  The Meta Quest runtime requires
-  // xrSyncActions to have been called before xrLocateViews will return valid
-  // XR_VIEW_STATE_POSITION_VALID_BIT / XR_VIEW_STATE_ORIENTATION_VALID_BIT flags.
-  this->SyncActions();
-
-  if (this->ShouldRenderCurrentFrame)
-  {
-    // Locate the views : this will update view pose and projection fov for each view
-    XrViewLocateInfo viewLocateInfo{ XR_TYPE_VIEW_LOCATE_INFO };
-    viewLocateInfo.viewConfigurationType = this->ViewType;
-    viewLocateInfo.displayTime = frameState.predictedDisplayTime;
-    viewLocateInfo.space = this->ReferenceSpace;
-    const uint32_t viewCount = this->GetViewCount();
-    uint32_t viewCountOutput;
-    if (!this->XrCheckOutput(vtkOpenXRManager::ErrorOutput,
-          xrLocateViews(this->Session, &viewLocateInfo, &this->RenderResources->ViewState,
-            viewCount, &viewCountOutput, this->RenderResources->Views.data()),
-          "Failed to locate views !"))
-    {
-      return false;
-    }
-
-    // Check that the runtime is providing valid pose data.  During startup
-    // warm-up or brief tracking loss the valid bits may be unset, in which
-    // case the pose values must not be used.
-    const XrViewStateFlags requiredFlags =
-      XR_VIEW_STATE_POSITION_VALID_BIT | XR_VIEW_STATE_ORIENTATION_VALID_BIT;
-    if ((this->RenderResources->ViewState.viewStateFlags & requiredFlags) == requiredFlags)
-    {
-      // Cache the last known-good view state and per-eye views so we can fall
-      // back to them on frames where the runtime returns invalid flags.
-      this->LastValidViewState = this->RenderResources->ViewState;
-      this->LastValidViews = this->RenderResources->Views;
-    }
-    else if ((this->LastValidViewState.viewStateFlags & requiredFlags) == requiredFlags)
-    {
-      // Pose is invalid this frame but we have a prior good pose — use it so
-      // we continue to submit a valid projection layer.  This prevents a black
-      // screen on passthrough headsets that use XR_ENVIRONMENT_BLEND_MODE_OPAQUE,
-      // where submitting no projection layer results in a fully black frame
-      // instead of showing the passthrough camera feed.
-      this->RenderResources->ViewState = this->LastValidViewState;
-      this->RenderResources->Views = this->LastValidViews;
-    }
-    else
-    {
-      // No valid pose has been received yet (first few frames at startup).
-      // Skip rendering entirely until we have something useful to show.
-      this->ShouldRenderCurrentFrame = false;
-    }
-
-    if (viewCountOutput != viewCount)
-    {
-      vtkWarningWithObjectMacro(nullptr, << "ViewCountOutput (" << viewCountOutput
-                                         << ") is different than ViewCount (" << viewCount
-                                         << ") !");
-    }
-
-#ifdef XR_META_environment_depth
-    if (this->OptionalExtensions.EnvironmentDepthSupported && !this->EnvDepthActive)
-    {
-      this->StartEnvironmentDepth();
-    }
-    // Acquire the current frame's real-world depth image for the occlusion pre-pass.
-    if (this->EnvDepthActive)
-    {
-      this->AcquireEnvironmentDepthImage();
-    }
-#endif
-  }
+  this->CurrentFrame.PredictedDisplayTime = this->CurrentFrame.FrameState.predictedDisplayTime;
+  this->CurrentFrame.ShouldRender = this->CurrentFrame.FrameState.shouldRender;
 
   this->FrameBegan = true;
   return true;
 }
 
+//------------------------------------------------------------------------------
+bool vtkOpenXRManager::LocateViews()
+{
+  if (!this->CurrentFrame.ShouldRender)
+  {
+    // No need to locate views if the runtime has already indicated that we
+    // shouldn't render this frame.
+    return true;
+  }
+
+  XrViewLocateInfo viewLocateInfo{ XR_TYPE_VIEW_LOCATE_INFO };
+  viewLocateInfo.viewConfigurationType = this->ViewType;
+  viewLocateInfo.displayTime = this->CurrentFrame.FrameState.predictedDisplayTime;
+  viewLocateInfo.space = this->ReferenceSpace;
+  uint32_t viewCountOutput = 0;
+
+  if (!this->XrCheckOutput(ErrorOutput,
+        xrLocateViews(this->Session, &viewLocateInfo, &this->CurrentFrame.ViewState,
+          (uint32_t)this->CurrentFrame.Views.size(), &viewCountOutput,
+          this->CurrentFrame.Views.data()),
+        "xrLocateViews failed"))
+  {
+    return false;
+  }
+
+  // Validate viewStateFlags. If invalid, fall back to the last known-good
+  // pose so we still submit a coherent projection layer (avoids compositor
+  // crashes / black frames). If we have never seen a valid pose, suppress
+  // rendering for this frame entirely.
+  const XrViewStateFlags requiredFlags =
+    XR_VIEW_STATE_POSITION_VALID_BIT | XR_VIEW_STATE_ORIENTATION_VALID_BIT;
+  const bool nowValid =
+    (this->CurrentFrame.ViewState.viewStateFlags & requiredFlags) == requiredFlags;
+
+  if (nowValid)
+  {
+    this->LastValidViewState = this->CurrentFrame.ViewState;
+    this->LastValidViews = this->CurrentFrame.Views;
+    this->CurrentFrame.PoseValid = true;
+  }
+  else if ((this->LastValidViewState.viewStateFlags & requiredFlags) == requiredFlags)
+  {
+    this->CurrentFrame.ViewState = this->LastValidViewState;
+    this->CurrentFrame.Views = this->LastValidViews;
+    this->CurrentFrame.PoseValid = true;
+  }
+  else
+  {
+    // No valid pose ever — skip submitting any projection layer this frame.
+    this->CurrentFrame.PoseValid = false;
+    this->CurrentFrame.ShouldRender = false;
+  }
+
+#ifdef XR_META_environment_depth
+  if (this->OptionalExtensions.EnvironmentDepthSupported && !this->EnvDepthActive)
+  {
+    this->StartEnvironmentDepth();
+  }
+  if (this->EnvDepthActive)
+  {
+    this->AcquireEnvironmentDepthImage();
+  }
+#endif
+  return true;
+}
+
+//------------------------------------------------------------------------------
 // loads the controller models using an extension if it is present.
 // todo needs to be tied into the models class and
 // the gltf conversion completed right now it is here as an example
@@ -747,8 +737,8 @@ bool vtkOpenXRManager::PrepareRendering(
   this->GraphicsStrategy->GetColorSwapchainImage(eye, colorSwapchainImageIndex, colorTextureId);
 
   this->RenderResources->ProjectionLayerViews[eye] = { XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW };
-  this->RenderResources->ProjectionLayerViews[eye].pose = this->RenderResources->Views[eye].pose;
-  this->RenderResources->ProjectionLayerViews[eye].fov = this->RenderResources->Views[eye].fov;
+  this->RenderResources->ProjectionLayerViews[eye].pose = this->CurrentFrame.Views[eye].pose;
+  this->RenderResources->ProjectionLayerViews[eye].fov = this->CurrentFrame.Views[eye].fov;
   this->RenderResources->ProjectionLayerViews[eye].subImage.swapchain = colorSwapchain.Swapchain;
   this->RenderResources->ProjectionLayerViews[eye].subImage.imageRect = imageRect;
   this->RenderResources->ProjectionLayerViews[eye].subImage.imageArrayIndex = 0;
@@ -804,65 +794,70 @@ void vtkOpenXRManager::ReleaseSwapchainImage(uint32_t eye)
 //------------------------------------------------------------------------------
 bool vtkOpenXRManager::EndFrame()
 {
-  // The projection layer consists of projection layer views.
+  // Snapshot the render flag from CurrentFrame.
+  const bool shouldRender = this->CurrentFrame.ShouldRender;
+
   XrCompositionLayerProjection layer{ XR_TYPE_COMPOSITION_LAYER_PROJECTION };
+
 #ifdef XR_FB_passthrough
-  // Declared here so it stays in scope until xrEndFrame is called below.
   XrCompositionLayerPassthroughFB passthroughCompositionLayer{
     XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB
   };
 #endif
+
   std::vector<XrCompositionLayerBaseHeader*> layers;
 
 #ifdef XR_FB_passthrough
-  // Prepend the FB passthrough layer as the base/background composition layer.
-  // It must appear *before* the projection layer so the camera feed is composited
-  // beneath the 3D content.
   if (this->FBPassthroughActive && this->FBPassthroughLayer != XR_NULL_HANDLE)
   {
     passthroughCompositionLayer.flags = 0;
     passthroughCompositionLayer.space = XR_NULL_HANDLE;
     passthroughCompositionLayer.layerHandle = this->FBPassthroughLayer;
+
     layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&passthroughCompositionLayer));
   }
 #endif
 
-  // If the frame has been rendered, then we must submit the ProjectionLayerViews:
-  if (this->ShouldRenderCurrentFrame)
+  // Projection layer
+  if (shouldRender)
   {
-    // Inform the runtime that the app's submitted alpha channel has valid data for use during
-    // composition. The primary display on HoloLens has an additive environment blend mode. It will
-    // ignore the alpha channel. However, mixed reality capture uses the alpha channel if this bit
-    // is set to blend content with the environment.
-    // For FB passthrough we also need the alpha bit so that transparent pixels in the rendered
-    // frame reveal the passthrough camera feed from the underlying passthrough layer.
-    // Environment-depth occlusion also writes alpha to hide occluded geometry, so the flag
-    // must be set whenever the occlusion post-pass is active.
+    const uint32_t viewCount =
+      static_cast<uint32_t>(this->RenderResources->ProjectionLayerViews.size());
+
+    // Guard against mismatch (prevents xrEndFrame rejection / undefined compositor behavior)
+    if (viewCount == 0 || viewCount != this->GetViewCount())
+    {
+      //vtkErrorMacro("EndFrame: invalid view count submission");
+      this->FrameBegan = false;
+      return false;
+    }
+
     layer.layerFlags = (this->OptionalExtensions.RemotingSupported || this->FBPassthroughActive ||
                          this->EnvDepthActive)
       ? XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT
       : 0;
+
     layer.space = this->ReferenceSpace;
-    layer.viewCount = (uint32_t)this->RenderResources->ProjectionLayerViews.size();
+    layer.viewCount = viewCount;
     layer.views = this->RenderResources->ProjectionLayerViews.data();
 
-    // Add the layer to the submitted layers
     layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&layer));
   }
-  // Reset should render state
-  this->ShouldRenderCurrentFrame = false;
 
-  // Submit the composition layers for the predicted display time.
-  // If the frame shouldn't be rendered, submit an empty vector
   XrFrameEndInfo frameEndInfo{ XR_TYPE_FRAME_END_INFO };
-  frameEndInfo.displayTime = this->PredictedDisplayTime;
+  frameEndInfo.displayTime = this->CurrentFrame.PredictedDisplayTime;
   frameEndInfo.environmentBlendMode = this->EnvironmentBlendMode;
-  frameEndInfo.layerCount = (uint32_t)layers.size();
-  frameEndInfo.layers = layers.data();
-  xrEndFrame(this->Session, &frameEndInfo);
+  frameEndInfo.layerCount = static_cast<uint32_t>(layers.size());
+  frameEndInfo.layers = layers.empty() ? nullptr : layers.data();
 
+  // End frame (must always be called if BeginFrame succeeded)
+  const bool ok = this->XrCheckOutput(
+    vtkOpenXRManager::ErrorOutput, xrEndFrame(this->Session, &frameEndInfo), "xrEndFrame failed");
+
+  // Always reset frame state even on failure (prevents deadlock of frame loop)
   this->FrameBegan = false;
-  return true;
+
+  return ok;
 }
 
 //------------------------------------------------------------------------------
@@ -1579,7 +1574,7 @@ bool vtkOpenXRManager::CreateSwapchains()
   }
 
   // Preallocate view buffers for xrLocateViews later inside frame loop.
-  this->RenderResources->Views.resize(viewCount, { XR_TYPE_VIEW });
+  this->CurrentFrame.Views.resize(viewCount, { XR_TYPE_VIEW });
 
   // Preallocate projection layer views and depth if needed
   this->RenderResources->ProjectionLayerViews.resize(viewCount);
@@ -1938,10 +1933,31 @@ bool vtkOpenXRManager::UpdateActionData(Action_t& action_t, const int hand)
           action_t.PoseLocations[hand].next = &action_t.PoseVelocities[hand];
         }
 
+        // std::string PrintReferenceSpaces;
+        // if (this->ReferenceSpaceType == XR_REFERENCE_SPACE_TYPE_STAGE)
+        //{
+        //   PrintReferenceSpaces = "Stage";
+        // }
+        // else if (this->ReferenceSpaceType == XR_REFERENCE_SPACE_TYPE_LOCAL)
+        //{
+        //   PrintReferenceSpaces = "Local";
+        // }
+        // else if (this->ReferenceSpaceType == XR_REFERENCE_SPACE_TYPE_UNBOUNDED_MSFT)
+        //{
+        //   PrintReferenceSpaces = "Unbounded";
+        // }
+        // else
+        //{
+        //   PrintReferenceSpaces = "Unknown";
+        // }
+        // std::cout << "Locating hand space in " << PrintReferenceSpaces
+        //           << " reference space at predicted display time " << this->PredictedDisplayTime
+        //           << "..." << std::endl;
+
         // Store the position of the hand
         if (!this->XrCheckOutput(vtkOpenXRManager::ErrorOutput,
               xrLocateSpace(action_t.PoseSpaces[hand], this->ReferenceSpace,
-                this->PredictedDisplayTime, &action_t.PoseLocations[hand]),
+                this->CurrentFrame.PredictedDisplayTime, &action_t.PoseLocations[hand]),
               "Failed to locate hand space"))
         {
           return false;

@@ -54,31 +54,43 @@ void vtkOpenXRRenderWindowInteractor::DoOneEvent(
 {
   this->ProcessXrEvents();
 
-  if (this->Done || !vtkOpenXRManager::GetInstance().IsSessionRunning())
+  vtkOpenXRManager* xrManager = &vtkOpenXRManager::GetInstance();
+  if (this->Done || !xrManager->IsSessionRunning())
   {
     return;
   }
 
-  // Begin the frame before polling actions so that PredictedDisplayTime is
-  // up-to-date when xrLocateSpace is called for hand poses, and so that
-  // xrSyncActions runs inside the xrBeginFrame/xrEndFrame bracket as the
-  // OpenXR specification recommends.  WaitAndBeginFrame is idempotent — the
-  // second call from inside vtkOpenXRRenderWindow::Render() will be a no-op.
-  if (!vtkOpenXRManager::GetInstance().WaitAndBeginFrame())
+  // Per-frame state is owned by xrManager->CurrentFrame; access via the
+  // GetPredictedDisplayTime / GetShouldRender / GetViews / GetViewState getters.
+  if (!xrManager->WaitAndBeginFrame())
   {
     return;
   }
+
+  // Sync actions before locating views.  The Meta Quest runtime requires
+  // xrSyncActions to have been called before xrLocateViews will return valid
+  // XR_VIEW_STATE_POSITION_VALID_BIT / XR_VIEW_STATE_ORIENTATION_VALID_BIT flags.
+  xrManager->SyncActions();
 
   this->PollXrActions();
+
+  if (!xrManager->LocateViews())
+  {
+    return;
+  }
 
   if (this->RecognizeGestures)
   {
     this->RecognizeComplexGesture(nullptr);
   }
 
-  // Start a render
-  this->InvokeEvent(vtkCommand::RenderEvent);
-  renWin->Render();
+  if (xrManager->GetShouldRender())
+  {
+    this->InvokeEvent(vtkCommand::RenderEvent);
+    renWin->Render();
+  }
+
+  xrManager->EndFrame();
 }
 
 //------------------------------------------------------------------------------
@@ -237,10 +249,6 @@ void vtkOpenXRRenderWindowInteractor::ConvertOpenXRPoseToWorldCoordinates(const 
 //------------------------------------------------------------------------------
 void vtkOpenXRRenderWindowInteractor::PollXrActions()
 {
-  // Note: SyncActions() is called in WaitAndBeginFrame() (before xrLocateViews)
-  // so that the Meta Quest runtime has valid tracking state for view location.
-  // No need to call it again here.
-
   // Iterate over all actions and update their data
   MapAction::iterator it;
   for (it = this->MapActionStruct_Name.begin(); it != this->MapActionStruct_Name.end(); ++it)
@@ -279,9 +287,8 @@ void vtkOpenXRRenderWindowInteractor::PollXrActions()
       ActionData* adHandPose = this->MapActionStruct_Name["handpose"];
       XrSpaceLocationFlags requiredLocationFlags =
         XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
-      bool handPoseValid =
-        (adHandPose->ActionStruct.PoseLocations[hand].locationFlags & requiredLocationFlags) ==
-        requiredLocationFlags;
+      bool handPoseValid = (adHandPose->ActionStruct.PoseLocations[hand].locationFlags &
+                             requiredLocationFlags) == requiredLocationFlags;
 
       // TEMP one-shot trace: prints exactly when handPoseValid changes per hand.
       // Quiet during steady state.  Remove once confirmed working.
@@ -290,9 +297,9 @@ void vtkOpenXRRenderWindowInteractor::PollXrActions()
         const int idx = (hand == vtkOpenXRManager::ControllerIndex::Right ? 1 : 0);
         if (handPoseValid != s_lastValid[idx])
         {
-          vtkWarningMacro(<< "[handpose-diag] hand="
-                          << (idx == 1 ? "R" : "L") << " handPoseValid -> "
-                          << (handPoseValid ? "TRUE" : "FALSE") << " (isActive="
+          vtkWarningMacro(<< "[handpose-diag] hand=" << (idx == 1 ? "R" : "L")
+                          << " handPoseValid -> " << (handPoseValid ? "TRUE" : "FALSE")
+                          << " (isActive="
                           << static_cast<unsigned>(
                                adHandPose->ActionStruct.States[hand]._pose.isActive)
                           << ", flags="

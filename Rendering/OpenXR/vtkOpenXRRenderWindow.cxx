@@ -338,11 +338,6 @@ void vtkOpenXRRenderWindow::Render()
 {
   vtkOpenXRManager& xrManager = vtkOpenXRManager::GetInstance();
 
-  if (!xrManager.WaitAndBeginFrame())
-  {
-    return;
-  }
-
   if (this->Internal->SceneObserver)
   {
     this->Internal->SceneObserver->UpdateSceneData();
@@ -350,13 +345,11 @@ void vtkOpenXRRenderWindow::Render()
 
   this->UpdateHMDMatrixPose();
 
-  if (xrManager.GetShouldRenderCurrentFrame())
+  //if (xrManager.GetShouldRenderCurrentFrame())
   {
     // Start rendering
     this->Superclass::Render();
   }
-
-  xrManager.EndFrame();
 }
 
 //------------------------------------------------------------------------------

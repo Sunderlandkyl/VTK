@@ -189,7 +189,7 @@ bool vtkOpenXRSceneObserver::Initialize()
 bool vtkOpenXRSceneObserver::UpdateSceneData()
 {
   auto& manager = *this->Impl->Manager;
-  const auto currentTime = manager.GetPredictedDisplayTime();
+  const XrTime currentTime = manager.GetPredictedDisplayTime();
 
   if (this->Impl->ObserverStartTime == 0) // initialize start time at first query
   {
