@@ -96,6 +96,25 @@ public:
     const XrEnvironmentDepthImageViewMETA views[2], float occludedOpacity,
     float physicalScale = 1.0f, float sigmaTexels = 3.0f);
 
+  /**
+   * GL depth function used when comparing the computed real-world depth against
+   * the scene depth buffer in ApplyOcclusionPostPass.
+   *
+   * Default: GL_LEQUAL (0x0203) — occlusion fires when real world is closer.
+   *
+   * Diagnostic values:
+   *   GL_NEVER  (0x0200) — post-pass never fires; scene should look like
+   *                        OccludedOpacity=1.  Confirms the depth test is
+   *                        the only variable.
+   *   GL_ALWAYS (0x0207) — post-pass fires for every visible pixel regardless
+   *                        of depth.  If this makes ALL geometry equally
+   *                        semi-transparent (not just front faces) the depth
+   *                        comparison is the discriminating factor; if "only
+   *                        backsides" still appear the issue is elsewhere.
+   */
+  void SetOcclusionDepthFunc(int glDepthFunc) { this->OcclusionDepthFunc = glDepthFunc; }
+  int  GetOcclusionDepthFunc() const { return this->OcclusionDepthFunc; }
+
 private:
   void BuildProgram();
   void BuildDebugProgram();
@@ -105,6 +124,9 @@ private:
   uint32_t DebugProgram{ 0 };              // GL program for debug visualisation
   uint32_t OcclusionPostPassProgram{ 0 };  // GL program for partial occlusion post-pass
   uint32_t VAO{ 0 };                       // Empty VAO for attribute-less fullscreen triangle
+
+  // GL_LEQUAL by default; can be overridden to GL_NEVER or GL_ALWAYS for diagnostics.
+  int OcclusionDepthFunc{ 0x0203 }; // 0x0203 == GL_LEQUAL
 };
 
 VTK_ABI_NAMESPACE_END

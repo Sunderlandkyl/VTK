@@ -334,6 +334,18 @@ void vtkOpenXRRenderWindow::Finalize()
 }
 
 //------------------------------------------------------------------------------
+void vtkOpenXRRenderWindow::SetOcclusionDepthFunc(int glFunc)
+{
+  this->OcclusionDepthFuncValue = glFunc;
+#ifdef XR_META_environment_depth
+  if (this->EnvDepthPrePass)
+  {
+    this->EnvDepthPrePass->SetOcclusionDepthFunc(glFunc);
+  }
+#endif
+}
+
+//------------------------------------------------------------------------------
 void vtkOpenXRRenderWindow::Render()
 {
   vtkOpenXRManager& xrManager = vtkOpenXRManager::GetInstance();
@@ -412,6 +424,7 @@ void vtkOpenXRRenderWindow::StereoUpdate()
     {
       this->EnvDepthPrePass = std::make_unique<vtkOpenXREnvironmentDepthOcclusionPrePass>();
     }
+    this->EnvDepthPrePass->SetOcclusionDepthFunc(this->OcclusionDepthFuncValue);
     // OccludedOpacity < 1.0: ApplyOcclusionPostPass runs after each eye render.
     // OccludedOpacity == 1.0: depth composition bypassed entirely.
   }

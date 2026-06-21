@@ -14,7 +14,6 @@
 #include "vtkCamera.h"
 #include "vtkMatrix4x4.h"
 #include "vtkNew.h"
-#include "vtkVRHMDCamera.h" // for GetPhysicalToProjectionMatrix()
 
 #include <cmath>    // std::tan
 #include <iostream> // std::cerr (shader compile diagnostics)
@@ -344,8 +343,7 @@ void main()
     float t = clamp(realDepth / depthScale, 0.0, 1.0);
     vec3 color = hsv2rgb(vec3(t, 1.0, 1.0));
 
-    // alpha = 0.75: semi-transparent so the underlying scene shows through
-    fragColor = vec4(color, 0.75);
+    fragColor = vec4(color, 1.0);
 }
 )glsl";
 
@@ -476,8 +474,8 @@ void main()
     // the camera so that virtual geometry at exactly the same distance as
     // a real surface is treated as "in front" and left visible.  This
     // prevents false occlusion at the boundary.  1e-4 in NDC corresponds
-    // to a sub-centimetre tolerance at typical XR working distances.
-    gl_FragDepth = (vrClip.z / vrClip.w) * 0.5 + 0.5 + 1e-4;
+    // to a sub-centimeter tolerance at typical XR working distances.
+    gl_FragDepth = (vrClip.z / vrClip.w) * 0.5 + 0.5;
 
     // Depth test passes for occluded pixels.  The caller uses
     // glBlendFuncSeparate(GL_ZERO, GL_ONE, GL_ZERO, GL_ONE_MINUS_SRC_ALPHA)
@@ -964,30 +962,6 @@ void vtkOpenXREnvironmentDepthOcclusionPrePass::ApplyOcclusionPostPass(uint32_t 
   // ------------------------------------------------------------------
   // Compute uniforms.
   // ------------------------------------------------------------------
-  // physicalToClip: use VTK's own PhysicalToProjectionMatrix so that the
-  // gl_FragDepth values we emit are encoded on exactly the same scale as
-  // the depths already in the scene depth buffer.  Building this from FOV +
-  // clippingRange/physicalScale is unreliable because VTK may auto-adjust
-  // clipping planes during rendering, making the near/far values differ.
-  float physicalToClip[16];
-  {
-    vtkVRHMDCamera* vrCam = vtkVRHMDCamera::SafeDownCast(camera);
-    if (!vrCam)
-    {
-      return; // not a VR camera — can't obtain the correct matrix
-    }
-    vtkMatrix4x4* mat = nullptr;
-    vrCam->GetPhysicalToProjectionMatrix(mat);
-    if (!mat)
-    {
-      return;
-    }
-    VtkMatrixToGL(mat, physicalToClip);
-  }
-
-  // vrProjInverse: used only to unproject screen NDC → eye-space ray direction
-  // (step 1 in the shader).  A small inaccuracy here just shifts WHERE we
-  // sample the env-depth texture, not the depth comparison result.
   vtkOpenXRManager& mgr = vtkOpenXRManager::GetInstance();
   const XrPosef* vrEyePosePtr = mgr.GetViewPose(eye);
   const XrFovf*  vrFovPtr     = mgr.GetProjectionFov(eye);
@@ -1001,8 +975,32 @@ void vtkOpenXREnvironmentDepthOcclusionPrePass::ApplyOcclusionPostPass(uint32_t 
   const float nearZ = static_cast<float>(clippingRange[0]) / physicalScale;
   const float farZ  = static_cast<float>(clippingRange[1]) / physicalScale;
 
-  float vrProjForInverse[16];
-  BuildProjectionFromFov(*vrFovPtr, nearZ, farZ, vrProjForInverse);
+  // physicalToClip: build directly from the OpenXR eye pose and FOV so that
+  // we use the same data source as the scene render (no cached VTK matrices).
+  // This is Proj × PhysicalToEye, constructed as vrProj × vrView.
+  float vrProj[16];
+  BuildProjectionFromFov(*vrFovPtr, nearZ, farZ, vrProj);
+
+  float physicalToClip[16];
+  {
+    float vrViewInvTmp[16];
+    XrPoseToMatrix(*vrEyePosePtr, vrViewInvTmp); // EYE→PHYSICAL (col-major)
+    float vrViewTmp[16];
+    InvertRigidBody(vrViewInvTmp, vrViewTmp);    // PHYSICAL→EYE (col-major)
+
+    // physicalToClip = vrProj × vrView  (GL column-major matrix multiply)
+    for (int r = 0; r < 4; ++r)
+      for (int c = 0; c < 4; ++c)
+      {
+        float s = 0.0f;
+        for (int k = 0; k < 4; ++k)
+          s += vrProj[k * 4 + r] * vrViewTmp[c * 4 + k];
+        physicalToClip[c * 4 + r] = s;
+      }
+  }
+
+  // reuse vrProj for vrProjInverse computation
+  const float* vrProjForInverse = vrProj;
 
   float vrProjInverse[16];
   {
@@ -1068,10 +1066,13 @@ void vtkOpenXREnvironmentDepthOcclusionPrePass::ApplyOcclusionPostPass(uint32_t 
   // ------------------------------------------------------------------
   glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE); // alpha only
   glEnable(GL_DEPTH_TEST);
-  // GL_LEQUAL (rather than GL_LESS) handles the case where the real-world
-  // surface sits at exactly the same NDC depth as the virtual geometry due
-  // to the 1e-4 bias applied in the shader.
-  glDepthFunc(GL_LEQUAL);
+  // Default GL_LEQUAL: fires when real-world depth <= scene depth (real world closer).
+  // Override with SetOcclusionDepthFunc(GL_NEVER)  to disable all occlusion (scene should
+  //   look identical to OccludedOpacity=1.0 — use to confirm depth test is the culprit).
+  // Override with SetOcclusionDepthFunc(GL_ALWAYS) to fire for every rendered pixel
+  //   (use to check whether only "backsides" or ALL geometry becomes semi-transparent;
+  //   if ALL geometry is equally affected the depth comparison was the discriminating factor).
+  glDepthFunc(static_cast<GLenum>(this->OcclusionDepthFunc));
   glDepthMask(GL_FALSE);
   // Multiplicative alpha blend: result.a = dst.a * (1 - src.a).
   // With the shader outputting src.a = (1 - occludedOpacity) this gives

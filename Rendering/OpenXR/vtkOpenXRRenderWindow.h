@@ -263,6 +263,26 @@ public:
 
   ///@{
   /**
+   * GL depth function used in the occlusion post-pass depth test.
+   *
+   * Default GL_LEQUAL (0x0203): fires when real-world depth <= scene depth.
+   *
+   * Diagnostic values:
+   *   GL_NEVER  (0x0200): disables all post-pass occlusion.  If the scene then
+   *     looks identical to OccludedOpacity=1, the depth test is the only variable.
+   *   GL_ALWAYS (0x0207): fires for every rendered pixel regardless of depth.
+   *     If ALL geometry (not just front faces) becomes semi-transparent the depth
+   *     comparison was the discriminating factor; if "only backsides" persist the
+   *     issue lies outside the depth comparison.
+   *
+   * Has no effect if `XR_META_environment_depth` is unavailable or OccludedOpacity >= 1.
+   */
+  void SetOcclusionDepthFunc(int glFunc);
+  int GetOcclusionDepthFunc() const { return this->OcclusionDepthFuncValue; }
+  ///@}
+
+  ///@{
+  /**
    * When true, the XR_META_environment_depth extension is requested at session
    * creation time even if OccludedOpacity == 1.0 (i.e. depth-occlusion rendering
    * is not active).  Use this when you need raw environment-depth data for
@@ -334,6 +354,7 @@ private:
   bool UsePassthrough = false;
   float OccludedOpacity = 1.0f;
   bool ShowEnvDepthDebugVisualization = false;
+  int OcclusionDepthFuncValue = 0x0203; // GL_LEQUAL
   bool CaptureEnvironmentDepth = false;
 
 #ifdef XR_META_environment_depth

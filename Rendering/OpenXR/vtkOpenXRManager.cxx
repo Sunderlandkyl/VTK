@@ -1193,12 +1193,12 @@ std::vector<const char*> vtkOpenXRManager::SelectExtensions(vtkOpenXRRenderWindo
     }
 
 #ifdef XR_META_environment_depth
-    // Only enable environment depth when real-world depth occlusion will actually be used
-    // (OccludedOpacity < 1.0).  Loading the extension when unused causes
-    // xrAcquireEnvironmentDepthImageMETA to run every frame (via BeginSession ->
-    // StartEnvironmentDepth -> WaitAndBeginFrame -> AcquireEnvironmentDepthImage),
-    // which blocks the render loop and produces position flickering.
-    if (window->GetOccludedOpacity() < 1.0f || window->GetCaptureEnvironmentDepth())
+    // Enable environment depth whenever passthrough or depth occlusion is active so that
+    // OccludedOpacity can be changed dynamically (via the slider) without a reconnect.
+    // Loading the extension causes xrAcquireEnvironmentDepthImageMETA to run every frame,
+    // but that cost is acceptable when passthrough is in use.
+    if (window->GetUsePassthrough() || window->GetOccludedOpacity() < 1.0f ||
+      window->GetCaptureEnvironmentDepth())
     {
       this->OptionalExtensions.EnvironmentDepthSupported =
         EnableExtensionIfSupported(XR_META_ENVIRONMENT_DEPTH_EXTENSION_NAME);
