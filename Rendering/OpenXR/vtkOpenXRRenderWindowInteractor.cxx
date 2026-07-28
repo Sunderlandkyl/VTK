@@ -143,8 +143,19 @@ void vtkOpenXRRenderWindowInteractor::ProcessXrEvents()
             break;
           }
           case XR_SESSION_STATE_STOPPING:
-            vtkDebugMacro(<< "OpenXR event [XR_SESSION_STATE_STOPPING]");
-            [[fallthrough]];
+          {
+            // The runtime is asking the application to stop rendering, e.g.
+            // because the headset was taken off. Per the OpenXR spec, end
+            // the session but keep the render loop (and the Session/Instance)
+            // alive: the runtime may send XR_SESSION_STATE_READY again once
+            // the headset is put back on, at which point BeginSession() is
+            // called to resume. Do NOT set this->Done here, otherwise the
+            // application would require a full disconnect/reconnect to
+            // resume rendering.
+            vtkDebugMacro(<< "OpenXR event [XR_SESSION_STATE_STOPPING] : End session");
+            xrManager.EndSession();
+            break;
+          }
           case XR_SESSION_STATE_LOSS_PENDING:
             // Session was lost, so start over and poll for new systemId.
             vtkDebugMacro(<< "OpenXR event [XR_SESSION_STATE_LOSS_PENDING]");

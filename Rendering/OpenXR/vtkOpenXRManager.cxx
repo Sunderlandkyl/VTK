@@ -568,6 +568,39 @@ bool vtkOpenXRManager::BeginSession()
 }
 
 //------------------------------------------------------------------------------
+bool vtkOpenXRManager::EndSession()
+{
+  VTK_CHECK_NULL_XRHANDLE(this->Session, "vtkOpenXRManager::EndSession, Session");
+
+  // Pause FB passthrough (if active) so it can be cleanly restarted from
+  // BeginSession() when/if the session resumes.
+#ifdef XR_FB_passthrough
+  if (this->FBPassthroughActive && this->FBPassthrough != XR_NULL_HANDLE)
+  {
+    xr::ExtensionDispatchTable ext;
+    ext.PopulateDispatchTable(this->Instance);
+    if (ext.xrPassthroughPauseFB)
+    {
+      ext.xrPassthroughPauseFB(this->FBPassthrough);
+    }
+    this->FBPassthroughActive = false;
+  }
+#endif
+
+  this->SessionRunning = false;
+
+  if (!this->XrCheckOutput(vtkOpenXRManager::WarningOutput, xrEndSession(this->Session),
+        "Failed to end session!"))
+  {
+    return false;
+  }
+
+  vtkDebugWithObjectMacro(nullptr, "Session ended.");
+
+  return true;
+}
+
+//------------------------------------------------------------------------------
 bool vtkOpenXRManager::WaitAndBeginFrame()
 {
   // If a frame has already been started, skip xrWaitFrame/xrBeginFrame

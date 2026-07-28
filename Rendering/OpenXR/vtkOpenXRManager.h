@@ -295,6 +295,17 @@ public:
 
   ///@{
   /**
+   * End the OpenXR session in response to XR_SESSION_STATE_STOPPING, without
+   * destroying the session/instance. SessionRunning becomes false. The
+   * runtime may later send XR_SESSION_STATE_READY again (e.g. the headset is
+   * put back on), in which case BeginSession() should be called to resume
+   * rendering using the same session/instance.
+   */
+  bool EndSession();
+  ///@}
+
+  ///@{
+  /**
    * Return the OpenXR Session.
    */
   const XrSession& GetSession() { return this->Session; }
